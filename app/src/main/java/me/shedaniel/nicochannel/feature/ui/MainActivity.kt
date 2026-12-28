@@ -30,6 +30,9 @@ import me.shedaniel.nicochannel.core.data.*
 import me.shedaniel.nicochannel.core.designsystem.*
 import me.shedaniel.nicochannel.core.model.*
 import me.shedaniel.nicochannel.core.network.*
+import me.shedaniel.nicochannel.feature.player.PlayerLaunchRequest
+import me.shedaniel.nicochannel.feature.player.PlayerScreen
+import kotlinx.coroutines.launch
 
 private sealed class Page(val key: String) {
     data class Primary(val index: Int) : Page("tab$index")
@@ -50,11 +53,56 @@ class MainActivity : ComponentActivity() {
             val session = container.session
             val network = container.networkMonitor
             val telemetry = container.telemetry
+            val pkce = container.pkce
             if (repository != null && settings != null && sync != null && session != null &&
                 network != null && telemetry != null) {
-                NicoChannelApp(repository, settings, sync, session, network, telemetry,
-                    loginContent = { back -> CrashFallbackScreen(back) },
-                    playerContent = { _, back -> CrashFallbackScreen(back) })
+                NicoChannelApp(
+                    repository, settings, sync, session, network, telemetry,
+                    loginContent = { back ->
+                        if (pkce == null) {
+                            CrashFallbackScreen(back)
+                        } else {
+                            val scope = rememberCoroutineScope()
+                            val authorization = remember(pkce) { pkce.authorize() }
+                            var exchanging by remember { mutableStateOf(false) }
+                            var exchangeFailed by remember { mutableStateOf(false) }
+                            when {
+                                exchangeFailed -> EmptyState(R.string.login_error) {
+                                    exchangeFailed = false
+                                    back()
+                                }
+                                exchanging -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator()
+                                }
+                                else -> AuthWebViewScreen(
+                                    authorizeUrl = authorization.url,
+                                    onCodeCaptured = { code, state ->
+                                        exchanging = true
+                                        scope.launch {
+                                            runCatching {
+                                                val callback = "https://nicochannel.jp/auth/callback?code=${android.net.Uri.encode(code)}" +
+                                                    (state?.let { "&state=${android.net.Uri.encode(it)}" } ?: "")
+                                                val tokens = pkce.exchange(callback, authorization)
+                                                session.signIn(tokens)
+                                                runCatching { repository.refreshPortal() }
+                                            }.onSuccess {
+                                                back()
+                                            }.onFailure {
+                                                exchanging = false
+                                                exchangeFailed = true
+                                            }
+                                        }
+                                    },
+                                    onCancel = back,
+                                )
+                            }
+                        }
+                    },
+                    playerContent = { contentCode, back ->
+                        BackHandler(onBack = back)
+                        PlayerScreen(request = PlayerLaunchRequest(contentCode))
+                    },
+                )
             } else NicoChannelTheme { Surface { CrashFallbackScreen { recreate() } } }
         }
     }
