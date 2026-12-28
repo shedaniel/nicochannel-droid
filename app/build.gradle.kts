@@ -13,8 +13,22 @@ android {
         applicationId = "me.shedaniel.nicochannel"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = providers.gradleProperty("appVersionCode").orNull?.toInt() ?: 1
+        versionName = providers.gradleProperty("appVersionName").getOrElse("0.1.0")
+    }
+
+    val keystorePath = System.getenv("NICOCHANNEL_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+    signingConfigs.create("release") {
+        storeFile = keystorePath?.let { file(it) }
+        storePassword = System.getenv("NICOCHANNEL_KEYSTORE_PASSWORD")
+        keyAlias = System.getenv("NICOCHANNEL_KEY_ALIAS")
+        keyPassword = System.getenv("NICOCHANNEL_KEY_PASSWORD")
+    }
+    buildTypes.named("release") {
+        isMinifyEnabled = false
+        if (keystorePath != null) {
+            signingConfig = signingConfigs.getByName("release")
+        }
     }
     testOptions.unitTests.isIncludeAndroidResources = true
     buildFeatures { compose = true }
