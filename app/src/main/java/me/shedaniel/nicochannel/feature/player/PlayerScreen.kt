@@ -80,7 +80,7 @@ fun PlayerScreen(
     }
     val ui by ctrl.state.collectAsStateWithLifecycle()
     var full by rememberSaveable(request) { mutableStateOf(false) }
-    val pip = helper.observe(ui.player.isPlaying, full)
+    val pip = helper.observe(ui.player.isPlaying, fullscreen = full && !minimized)
     val leave: (() -> Unit)? = when {
         full -> ({ full = false })
         onMinimized != null && ui.player.isPlaying -> ({ onMinimized(true) })

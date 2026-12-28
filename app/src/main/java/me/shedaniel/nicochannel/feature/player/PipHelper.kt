@@ -13,6 +13,15 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 
+internal fun ComponentActivity.applyPlayerOrientation(fullscreen: Boolean) {
+    val phone = resources.configuration.smallestScreenWidthDp < 600
+    requestedOrientation = when {
+        !phone -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        fullscreen -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+    }
+}
+
 class PipHelper(private val activity: ComponentActivity) {
     val supported = activity.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
     private fun params(auto: Boolean) = PictureInPictureParams.Builder().apply {
@@ -44,18 +53,18 @@ class PipHelper(private val activity: ComponentActivity) {
         LaunchedEffect(playing, pip) {
             if (supported && Build.VERSION.SDK_INT >= 31) activity.setPictureInPictureParams(params(playing))
         }
-        DisposableEffect(fullscreen, pip) {
+        val immersive = fullscreen && !pip
+        DisposableEffect(activity, immersive) {
             val bars = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
             val old = bars.systemBarsBehavior
-            val orientation = activity.requestedOrientation
-            if (fullscreen && !pip) {
-                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            if (immersive) {
+                activity.applyPlayerOrientation(fullscreen = true)
                 bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 bars.hide(WindowInsetsCompat.Type.systemBars())
             }
             onDispose {
-                if (fullscreen && !pip) {
-                    activity.requestedOrientation = orientation
+                if (immersive) {
+                    activity.applyPlayerOrientation(fullscreen = false)
                     bars.systemBarsBehavior = old
                     bars.show(WindowInsetsCompat.Type.systemBars())
                 }

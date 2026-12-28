@@ -3,6 +3,8 @@ package me.shedaniel.nicochannel.feature.player
 import android.view.TextureView
 import androidx.compose.animation.*
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
@@ -14,6 +16,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.contentDescription
@@ -50,88 +54,108 @@ internal fun PlayerControls(
     var visible by remember { mutableStateOf(true) }
     var menu by remember { mutableStateOf("") }
     var seek by remember { mutableStateOf<Float?>(null) }
+    var touching by remember { mutableStateOf(false) }
     LaunchedEffect(interacting, state.isPlaying) { visible = true }
-    LaunchedEffect(visible, interacting, menu, seek, state.isPlaying) {
-        if (visible && menu.isEmpty() && seek == null && state.isPlaying) {
+    LaunchedEffect(visible, interacting, touching, menu, seek, state.isPlaying) {
+        if (visible && !touching && menu.isEmpty() && seek == null && state.isPlaying) {
             delay(3000)
             visible = false
         }
     }
-    Box(Modifier.fillMaxSize().clickable(onClickLabel = stringResource(R.string.player_controls)) { visible = !visible })
-    if (state.isBuffering && !visible) CircularProgressIndicator(color = Color.White)
-    AnimatedVisibility(visible, enter = fadeIn(), exit = fadeOut()) {
-        CompositionLocalProvider(LocalContentColor provides Color.White) {
-            val edge = Color.Black.copy(alpha = CONTROL_SCRIM_ALPHA)
-            Column(Modifier.fillMaxSize().background(Brush.verticalGradient(
-                0f to edge, .19f to edge, .45f to Color.Transparent,
-                .55f to Color.Transparent, .81f to edge, 1f to edge)).playerInsets()
-                .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.SpaceBetween, horizontalAlignment = Alignment.CenterHorizontally) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (onBack != null) Control(ImageVector.vectorResource(R.drawable.ic_arrowback), stringResource(R.string.back), onBack)
-                    Text(title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleSmall)
-                    Control(if (state.danmaku.enabled) ImageVector.vectorResource(R.drawable.ic_subtitles) else ImageVector.vectorResource(R.drawable.ic_subtitlesoff),
-                        if (state.danmaku.enabled) stringResource(R.string.player_hide) else stringResource(R.string.player_show)) { action(Action.DANMAKU) }
-                    Box {
-                        Control(ImageVector.vectorResource(R.drawable.ic_speed), stringResource(R.string.player_speed, ui.speed)) { menu = "speed" }
-                        DropdownMenu(menu == "speed", { menu = "" }) {
-                            for (speed in listOf(.5f, .75f, 1f, 1.25f, 1.5f, 1.75f, 2f)) {
-                                DropdownMenuItem({ OptionLabel(stringResource(R.string.player_speed_option, speed), ui.speed == speed) }, {
-                                    controller.speed(speed)
-                                    menu = ""
-                                })
-                            }
-                        }
+    Box(
+        Modifier.fillMaxSize()
+            // Observe presses without consuming gestures handled by the HUD or its scroll container.
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    touching = true
+                    try {
+                        do {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                        } while (event.changes.any { it.pressed })
+                    } finally {
+                        touching = false
                     }
-                    Box {
-                        Control(ImageVector.vectorResource(R.drawable.ic_highquality), stringResource(R.string.player_quality)) { menu = "quality" }
-                        DropdownMenu(menu == "quality", { menu = "" }) {
-                            for (quality in listOf(VideoQuality.AUTO, VideoQuality.P1080, VideoQuality.P720,
-                                VideoQuality.P480, VideoQuality.P360, null)) {
-                                val label = when (quality) {
-                                    null -> stringResource(R.string.player_audio)
-                                    VideoQuality.AUTO -> stringResource(R.string.player_auto)
-                                    else -> stringResource(R.string.resolution, quality.name.drop(1).toInt())
-                                }
-                                val selected = if (ui.audioOnly) quality == null else quality == ui.quality
-                                DropdownMenuItem({ OptionLabel(label, selected) }, {
-                                    controller.quality(quality ?: VideoQuality.AUTO, quality == null)
-                                    menu = ""
-                                })
-                            }
-                        }
-                    }
-                    if (pip.supported) Control(ImageVector.vectorResource(R.drawable.ic_pictureinpicturealt), stringResource(R.string.player_pip)) { pip.enter() }
-
-                }
-                Row(Modifier.background(Color.Black.copy(alpha = .5f), CircleShape).padding(horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Control(ImageVector.vectorResource(R.drawable.ic_replay10), stringResource(R.string.player_rewind)) { action(Action.REWIND) }
-                    if (state.isBuffering) Box(Modifier.size(56.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(Modifier.size(30.dp), color = Color.White, strokeWidth = 3.dp)
-                    } else FilledIconButton({ action(Action.PLAY_PAUSE) }, Modifier.size(56.dp),
-                        colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color.White, contentColor = Color.Black)) {
-                        Icon(if (state.isPlaying) ImageVector.vectorResource(R.drawable.ic_pause) else ImageVector.vectorResource(R.drawable.ic_playarrow),
-                            if (state.isPlaying) stringResource(R.string.player_pause) else stringResource(R.string.player_play), Modifier.size(32.dp))
-                    }
-                    Control(ImageVector.vectorResource(R.drawable.ic_forward10), stringResource(R.string.player_forward)) { action(Action.FORWARD) }
-                }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) {
-                        if (state.isLive) {
-                            Text(stringResource(R.string.live), Modifier.padding(8.dp).background(Color(0xFFD51939), CircleShape)
-                                .padding(horizontal = 12.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium)
-                        } else {
-                            SeekBar(state, seek, { seek = it }, controller.player::seekTo)
-                        }
-                    }
-                    Control(if (full) ImageVector.vectorResource(R.drawable.ic_fullscreenexit) else ImageVector.vectorResource(R.drawable.ic_fullscreen),
-                        if (full) stringResource(R.string.player_exit_full) else stringResource(R.string.player_full)) { action(Action.FULLSCREEN) }
                 }
             }
-            seek?.let { target ->
-                SeekPreview(controller, target.toLong(), state.durationMs ?: 1L)
+            .clickable(onClickLabel = stringResource(R.string.player_controls)) { visible = !visible },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (state.isBuffering && !visible) CircularProgressIndicator(color = Color.White)
+        AnimatedVisibility(visible, enter = fadeIn(), exit = fadeOut()) {
+            CompositionLocalProvider(LocalContentColor provides Color.White) {
+                val edge = Color.Black.copy(alpha = CONTROL_SCRIM_ALPHA)
+                Column(Modifier.fillMaxSize().background(Brush.verticalGradient(
+                    0f to edge, .19f to edge, .45f to Color.Transparent,
+                    .55f to Color.Transparent, .81f to edge, 1f to edge)).playerInsets()
+                    .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.SpaceBetween, horizontalAlignment = Alignment.CenterHorizontally) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (onBack != null) Control(ImageVector.vectorResource(R.drawable.ic_arrowback), stringResource(R.string.back), onBack)
+                        Text(title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleSmall)
+                        Control(if (state.danmaku.enabled) ImageVector.vectorResource(R.drawable.ic_subtitles) else ImageVector.vectorResource(R.drawable.ic_subtitlesoff),
+                            if (state.danmaku.enabled) stringResource(R.string.player_hide) else stringResource(R.string.player_show)) { action(Action.DANMAKU) }
+                        Box {
+                            Control(ImageVector.vectorResource(R.drawable.ic_speed), stringResource(R.string.player_speed, ui.speed)) { menu = "speed" }
+                            DropdownMenu(menu == "speed", { menu = "" }) {
+                                for (speed in listOf(.5f, .75f, 1f, 1.25f, 1.5f, 1.75f, 2f)) {
+                                    DropdownMenuItem({ OptionLabel(stringResource(R.string.player_speed_option, speed), ui.speed == speed) }, {
+                                        controller.speed(speed)
+                                        menu = ""
+                                    })
+                                }
+                            }
+                        }
+                        Box {
+                            Control(ImageVector.vectorResource(R.drawable.ic_highquality), stringResource(R.string.player_quality)) { menu = "quality" }
+                            DropdownMenu(menu == "quality", { menu = "" }) {
+                                for (quality in listOf(VideoQuality.AUTO, VideoQuality.P1080, VideoQuality.P720,
+                                    VideoQuality.P480, VideoQuality.P360, null)) {
+                                    val label = when (quality) {
+                                        null -> stringResource(R.string.player_audio)
+                                        VideoQuality.AUTO -> stringResource(R.string.player_auto)
+                                        else -> stringResource(R.string.resolution, quality.name.drop(1).toInt())
+                                    }
+                                    val selected = if (ui.audioOnly) quality == null else quality == ui.quality
+                                    DropdownMenuItem({ OptionLabel(label, selected) }, {
+                                        controller.quality(quality ?: VideoQuality.AUTO, quality == null)
+                                        menu = ""
+                                    })
+                                }
+                            }
+                        }
+                        if (pip.supported) Control(ImageVector.vectorResource(R.drawable.ic_pictureinpicturealt), stringResource(R.string.player_pip)) { pip.enter() }
+
+                    }
+                    Row(Modifier.background(Color.Black.copy(alpha = .5f), CircleShape).padding(horizontal = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Control(ImageVector.vectorResource(R.drawable.ic_replay10), stringResource(R.string.player_rewind)) { action(Action.REWIND) }
+                        if (state.isBuffering) Box(Modifier.size(56.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(Modifier.size(30.dp), color = Color.White, strokeWidth = 3.dp)
+                        } else FilledIconButton({ action(Action.PLAY_PAUSE) }, Modifier.size(56.dp),
+                            colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color.White, contentColor = Color.Black)) {
+                            Icon(if (state.isPlaying) ImageVector.vectorResource(R.drawable.ic_pause) else ImageVector.vectorResource(R.drawable.ic_playarrow),
+                                if (state.isPlaying) stringResource(R.string.player_pause) else stringResource(R.string.player_play), Modifier.size(32.dp))
+                        }
+                        Control(ImageVector.vectorResource(R.drawable.ic_forward10), stringResource(R.string.player_forward)) { action(Action.FORWARD) }
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) {
+                            if (state.isLive) {
+                                Text(stringResource(R.string.live), Modifier.padding(8.dp).background(Color(0xFFD51939), CircleShape)
+                                    .padding(horizontal = 12.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium)
+                            } else {
+                                SeekBar(state, seek, { seek = it }, controller.player::seekTo)
+                            }
+                        }
+                        Control(if (full) ImageVector.vectorResource(R.drawable.ic_fullscreenexit) else ImageVector.vectorResource(R.drawable.ic_fullscreen),
+                            if (full) stringResource(R.string.player_exit_full) else stringResource(R.string.player_full)) { action(Action.FULLSCREEN) }
+                    }
+                }
+                seek?.let { target ->
+                    SeekPreview(controller, target.toLong(), state.durationMs ?: 1L)
+                }
             }
         }
     }

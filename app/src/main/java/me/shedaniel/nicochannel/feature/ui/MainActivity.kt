@@ -42,6 +42,7 @@ import me.shedaniel.nicochannel.core.model.*
 import me.shedaniel.nicochannel.core.network.*
 import me.shedaniel.nicochannel.feature.player.PlayerLaunchRequest
 import me.shedaniel.nicochannel.feature.player.PlayerScreen
+import me.shedaniel.nicochannel.feature.player.applyPlayerOrientation
 
 private sealed class Page(val key: String) {
     data class Primary(val index: Int) : Page("tab$index")
@@ -53,6 +54,7 @@ private sealed class Page(val key: String) {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyPlayerOrientation(fullscreen = false)
         enableEdgeToEdge()
         val container = (application as NicoChannelApplication).container
         setContent {
