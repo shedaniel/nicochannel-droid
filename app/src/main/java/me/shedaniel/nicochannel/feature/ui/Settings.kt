@@ -1,0 +1,157 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
+package me.shedaniel.nicochannel.feature.ui
+
+import androidx.compose.animation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.*
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle as observe
+import coil3.SingletonImageLoader
+import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import me.shedaniel.nicochannel.R
+import me.shedaniel.nicochannel.core.model.*
+
+@Composable
+private fun Toggle(label: Int, selected: Boolean, change: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().toggleable(selected, role = Role.Switch, onValueChange = change)
+        .padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(label), Modifier.weight(1f).padding(end = 12.dp))
+        Switch(selected, onCheckedChange = null)
+    }
+}
+
+@Composable
+private fun Quality(label: Int, quality: VideoQuality, change: (VideoQuality) -> Unit) {
+    Text(stringResource(label), style = MaterialTheme.typography.titleMedium)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        VideoQuality.entries.forEach {
+            val name = if (it == VideoQuality.AUTO) stringResource(R.string.auto_quality)
+                else stringResource(R.string.resolution, it.name.drop(1).toInt())
+            Choice(name, quality == it) { change(it) }
+        }
+    }
+}
+
+@Composable
+private fun Adjustment(label: Int, value: Float, range: ClosedFloatingPointRange<Float>,
+    intervals: Int, change: (Float) -> Unit) {
+    var drag by remember { mutableStateOf<Float?>(null) }
+    val current = drag ?: value
+    val display = if (label == R.string.opacity) stringResource(R.string.percent, (current * 100).roundToInt())
+        else stringResource(R.string.factor, current)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(stringResource(label))
+        Text(display, color = MaterialTheme.colorScheme.primary)
+    }
+    Slider(current, { drag = it }, valueRange = range, steps = intervals - 1, onValueChangeFinished = {
+        drag?.let(change)
+        drag = null
+    })
+}
+
+@Composable
+internal fun SettingsScreen(model: SettingsViewModel, config: AppSettings, login: () -> Unit) {
+    val signedIn by model.session.isSignedIn.observe()
+    val usage by model.telemetry.snapshot.observe()
+    val context = LocalContext.current
+    var cleared by remember { mutableStateOf(false) }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            Heading(R.string.account)
+            FilledTonalButton({ if (signedIn) model.logout() else login() }) {
+                Text(stringResource(if (signedIn) R.string.logout else R.string.login))
+            }
+            Heading(R.string.theme)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val labels = listOf(R.string.system_theme, R.string.light, R.string.dark)
+                ThemeMode.entries.forEach { mode ->
+                    Choice(stringResource(labels[mode.ordinal]), mode == config.themeMode) {
+                        model.update { it.copy(themeMode = mode) }
+                    }
+                }
+            }
+        }
+        item {
+            Heading(R.string.quality)
+            Quality(R.string.wifi, config.wifiMaxQuality) { q -> model.update { it.copy(wifiMaxQuality = q) } }
+            Quality(R.string.cellular, config.cellularMaxQuality) { q -> model.update { it.copy(cellularMaxQuality = q) } }
+            Toggle(R.string.roaming, config.allowPlaybackOnRoaming) { on ->
+                model.update { it.copy(allowPlaybackOnRoaming = on) }
+            }
+            Toggle(R.string.prefetch, config.prefetchThumbnailsOnCellular) { on ->
+                model.update { it.copy(prefetchThumbnailsOnCellular = on) }
+            }
+        }
+        item {
+            Heading(R.string.danmaku)
+            Toggle(R.string.show_comments, config.danmakuEnabled) { on -> model.update { it.copy(danmakuEnabled = on) } }
+            AnimatedVisibility(config.danmakuEnabled) {
+                Column {
+                    Adjustment(R.string.opacity, config.danmakuOpacity, .1f..1f, 9) { v ->
+                        model.update { it.copy(danmakuOpacity = v) }
+                    }
+                    Adjustment(R.string.speed, config.danmakuSpeed, .5f..2f, 6) { v ->
+                        model.update { it.copy(danmakuSpeed = v) }
+                    }
+                    Adjustment(R.string.font_size, config.danmakuFontScale, .5f..2f, 6) { v ->
+                        model.update { it.copy(danmakuFontScale = v) }
+                    }
+                }
+            }
+        }
+        item {
+            Heading(R.string.playback)
+            Toggle(R.string.background_audio, config.backgroundAudioEnabled) { on ->
+                model.update { it.copy(backgroundAudioEnabled = on) }
+            }
+            Adjustment(R.string.default_speed, config.defaultPlaybackSpeed, .5f..2f, 6) { v ->
+                model.update { it.copy(defaultPlaybackSpeed = v) }
+            }
+            OutlinedButton({
+                model.runAction {
+                    val loader = SingletonImageLoader.get(context)
+                    loader.memoryCache?.clear()
+                    withContext(Dispatchers.IO) { loader.diskCache?.clear() }
+                    cleared = true
+                }
+            }) { Text(stringResource(R.string.clear_cache)) }
+            if (cleared) Text(stringResource(R.string.cache_cleared))
+        }
+        item {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Heading(R.string.network_usage)
+                    val labels = listOf(R.string.portal, R.string.channels, R.string.video_detail,
+                        R.string.session, R.string.comments, R.string.articles, R.string.search,
+                        R.string.auth, R.string.mutations, R.string.images)
+                    TelemetryCategory.entries.forEach {
+                        Usage(labels[it.ordinal], usage.counts[it] ?: 0L, usage.bytes[it] ?: 0L)
+                    }
+                    HorizontalDivider()
+                    Usage(R.string.total, usage.totalRequests, usage.totalBytes)
+                    TextButton(model.telemetry::reset) { Text(stringResource(R.string.reset)) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Usage(label: Int, count: Long, bytes: Long) {
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(stringResource(label), style = MaterialTheme.typography.bodySmall)
+        Text(stringResource(R.string.usage, count, bytes), style = MaterialTheme.typography.bodySmall)
+    }
+}
