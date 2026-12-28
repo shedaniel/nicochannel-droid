@@ -21,6 +21,8 @@ import androidx.compose.ui.platform.*
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.*
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -270,5 +272,28 @@ internal fun PlayerChannelRow(video: VideoSummary, model: ChannelsViewModel, ope
             }
             if (!inline) FlowRow(verticalArrangement = Arrangement.Center) { actions() }
         }
+    }
+}
+
+private val descriptionUrl = Regex("""https?://[^\s<>"'「」『』、。！？（）【】]+""", RegexOption.IGNORE_CASE)
+
+internal fun annotateDescription(value: String, color: Color, open: (String) -> Unit) = buildAnnotatedString {
+    append(value)
+    val styles = TextLinkStyles(SpanStyle(color = color, textDecoration = TextDecoration.Underline))
+    for (match in descriptionUrl.findAll(value)) {
+        var url = match.value.trimEnd('.', ',', '!', '?', ':', ';', ']', '}')
+        if (url.endsWith(')') && url.count { it == ')' } > url.count { it == '(' }) url = url.dropLast(1)
+        if (url.substringAfter("://").isBlank()) continue
+        addLink(LinkAnnotation.Url(url, styles) { open(url) }, match.range.first, match.range.first + url.length)
+    }
+}
+
+@Composable
+internal fun linkedDescription(value: String): AnnotatedString {
+    val color = MaterialTheme.colorScheme.primary
+    val handler = LocalUriHandler.current
+    val open = LocalOpenLink.current
+    return remember(value, color, open, handler) {
+        annotateDescription(value, color, open ?: handler::openUri)
     }
 }

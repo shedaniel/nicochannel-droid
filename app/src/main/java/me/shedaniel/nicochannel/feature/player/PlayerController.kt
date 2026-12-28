@@ -18,6 +18,14 @@ import me.shedaniel.nicochannel.core.data.OfflineDownload
 import me.shedaniel.nicochannel.core.model.*
 import me.shedaniel.nicochannel.core.network.MemberLockedException
 
+internal fun playbackMetadata(title: String, siteName: String?, thumbnailUrl: String?, audioOnly: Boolean) =
+    MediaMetadata.Builder()
+        .setTitle(title).setDisplayTitle(title)
+        .setArtist(siteName).setSubtitle(siteName)
+        .setArtworkUri(thumbnailUrl?.takeIf { it.isNotBlank() }?.let(android.net.Uri::parse))
+        .setMediaType(if (audioOnly) MediaMetadata.MEDIA_TYPE_MUSIC else MediaMetadata.MEDIA_TYPE_VIDEO)
+        .build()
+
 enum class PlaybackBlockReason { MEMBER_LOCKED }
 
 internal fun PlaybackUi.failed(cause: Exception, message: String) = copy(
@@ -57,6 +65,7 @@ class PlayerController(private val context: Context, private val container: AppC
     private var load: Job? = null
     private var previewSource: (() -> HlsMediaSource)? = null
     private var visible = true
+    private var summary: VideoSummary? = null
     private var offline: OfflineDownload? = null
     private var allowedOnce = false
     private var resumeAfterGuard = true
@@ -90,6 +99,8 @@ class PlayerController(private val context: Context, private val container: AppC
         player.stop()
         player.clearMediaItems()
         previewSource = null
+        if (request?.contentCode != next.contentCode) summary = null
+        offline = null
         request = next
         allowedOnce = false
         guardedPosition = continueAt
@@ -157,6 +168,7 @@ class PlayerController(private val context: Context, private val container: AppC
                 val start = guardedPosition ?: next.startPositionMs ?: (repo as? DefaultPlaybackRepository)?.resumePosition(next.contentCode)
                 if (start != null && start > 0) player.setMediaSource(source, start)
                 else player.setMediaSource(source)
+                publishMetadata()
                 player.prepare()
                 player.playWhenReady = (visible || settings.backgroundAudioEnabled) &&
                     (!guarded || resumeAfterGuard)
@@ -175,6 +187,28 @@ class PlayerController(private val context: Context, private val container: AppC
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setMaxVideoSize(width, height).setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audio).build()
         ui.update { it.copy(quality = value, audioOnly = audio) }
+        publishMetadata()
+    }
+
+    fun updateMetadata(video: VideoSummary) {
+        if (video.contentCode != request?.contentCode) return
+        summary = video
+        publishMetadata()
+    }
+
+    private fun publishMetadata() {
+        val item = player.currentMediaItem ?: return
+        if (item.mediaId != request?.contentCode) return
+        val metadata = playbackMetadata(
+            summary?.title ?: offline?.title ?: return,
+            summary?.siteName ?: offline?.siteName,
+            summary?.thumbnailUrl ?: offline?.thumbnailUrl,
+            ui.value.audioOnly,
+        )
+        if (item.mediaMetadata != metadata) {
+            // Keep the same HLS URI, stream keys and data source when details arrive late.
+            player.replaceMediaItem(player.currentMediaItemIndex, item.buildUpon().setMediaMetadata(metadata).build())
+        }
     }
 
     // A paused, low-resolution decoder leaves the active player and audio clock untouched.

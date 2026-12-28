@@ -22,6 +22,8 @@ D5:E3:5C:6F:EA:68:7C:A2:AD:7E:3D:6E:87:20:3A:8D:6D:6F:36:8D:42:7B:9F:D2:76:DC:1C
 
 You can also download the APK from [Releases](https://github.com/shedaniel/nicochannel-droid/releases) directly.
 
+On Android 12+, enable `nicochannel.jp` under *App info → Open by default* to open videos, live streams, articles, and channels directly in the app. Unsupported links, including subscription pages, open in your browser.
+
 ## Publishing
 
 Push a `v*` tag such as `v0.1.0` to trigger the [release workflow](.github/workflows/release.yml). It signs the APK using the `NICOCHANNEL_KEYSTORE_BASE64`, `NICOCHANNEL_KEYSTORE_PASSWORD`, `NICOCHANNEL_KEY_ALIAS`, and `NICOCHANNEL_KEY_PASSWORD` GitHub Actions secrets and publishes it to GitHub Releases.

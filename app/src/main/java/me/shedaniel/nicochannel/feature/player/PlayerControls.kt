@@ -1,6 +1,7 @@
 package me.shedaniel.nicochannel.feature.player
 
 import android.view.TextureView
+import kotlin.math.abs
 import androidx.compose.animation.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -48,15 +49,70 @@ internal fun formatTime(ms: Long): String {
     else stringResource(R.string.player_minutes, seconds / 60, seconds % 60)
 }
 
+internal enum class PlayerSwipe { ENTER_FULLSCREEN, EXIT_FULLSCREEN, MINIMIZE }
+
+internal fun classifySwipe(dx: Float, dy: Float, threshold: Float, full: Boolean, pip: Boolean): PlayerSwipe? =
+    when {
+        pip || abs(dy) < threshold || abs(dy) <= abs(dx) * 1.25f -> null
+        dy < 0 -> if (full) null else PlayerSwipe.ENTER_FULLSCREEN
+        full -> PlayerSwipe.EXIT_FULLSCREEN
+        else -> PlayerSwipe.MINIMIZE
+    }
+
+@Composable
+internal fun Modifier.playerSwipes(full: Boolean, onDrag: (Float) -> Unit, onSwipe: (PlayerSwipe) -> Unit): Modifier {
+    val swipe by rememberUpdatedState(onSwipe)
+    val drag by rememberUpdatedState(onDrag)
+    // Main pass runs after HUD children and before the outer tap detector.
+    return pointerInput(full) {
+        val threshold = 56.dp.toPx()
+        awaitEachGesture {
+            val down = awaitFirstDown()
+            var vertical = false
+            try {
+                while (true) {
+                    val change = awaitPointerEvent().changes.singleOrNull() ?: break
+                    if (change.id != down.id || change.isConsumed) break
+                    val delta = change.position - down.position
+                    if (!vertical && delta.getDistance() > viewConfiguration.touchSlop) {
+                        if (abs(delta.y) <= abs(delta.x) * 1.25f) {
+                            // Leave horizontal motion to the slider. Cancel only an unclaimed tap.
+                            var pointer = change
+                            while (pointer.pressed && !pointer.isConsumed) {
+                                pointer = awaitPointerEvent().changes.singleOrNull() ?: break
+                            }
+                            if (!pointer.pressed && !pointer.isConsumed) pointer.consume()
+                            break
+                        }
+                        vertical = true
+                    }
+                    if (vertical) {
+                        change.consume()
+                        drag(delta.y.coerceIn(if (full) 0f else -threshold, threshold) * .28f)
+                        if (!change.pressed) {
+                            classifySwipe(delta.x, delta.y, threshold, full, pip = false)?.let(swipe)
+                        }
+                    }
+                    if (!change.pressed) break
+                }
+            } finally {
+                drag(0f)
+            }
+        }
+    }
+}
+
 @Composable
 internal fun PlayerControls(
     ui: PlaybackUi, controller: PlayerController, full: Boolean, pip: PipHelper,
+    onDrag: (Float) -> Unit, onSwipe: (PlayerSwipe) -> Unit,
     interacting: Int, action: (Action) -> Unit, title: String, onBack: (() -> Unit)?,
 ) {
     val state = ui.player
     var visible by remember { mutableStateOf(true) }
     var menu by remember { mutableStateOf("") }
     var seek by remember { mutableStateOf<Float?>(null) }
+    val scroll = rememberScrollState()
     val currentAction by rememberUpdatedState(action)
     val controlsLabel = stringResource(R.string.player_controls)
     var skipDirection by remember { mutableStateOf<Action?>(null) }
@@ -104,7 +160,8 @@ internal fun PlayerControls(
                         }
                     },
                 )
-            },
+            }
+            .playerSwipes(full, onDrag, onSwipe),
         contentAlignment = Alignment.Center,
     ) {
         if (state.isBuffering && !visible) CircularProgressIndicator(color = Color.White)
@@ -114,7 +171,7 @@ internal fun PlayerControls(
                 Column(Modifier.fillMaxSize().background(Brush.verticalGradient(
                     0f to edge, .19f to edge, .45f to Color.Transparent,
                     .55f to Color.Transparent, .81f to edge, 1f to edge)).playerInsets()
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(scroll, enabled = scroll.maxValue > 0),
                     verticalArrangement = Arrangement.SpaceBetween, horizontalAlignment = Alignment.CenterHorizontally) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (onBack != null) Control(ImageVector.vectorResource(R.drawable.ic_arrowback), stringResource(R.string.back), onBack)

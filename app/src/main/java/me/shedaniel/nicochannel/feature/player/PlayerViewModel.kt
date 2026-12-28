@@ -71,6 +71,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
             val offline = container.downloads?.completed(code)
             offlinePlayback.value = offline != null
             container.repository?.let { repo ->
+                launch {
+                    combine(controller, detail, repo.channels()) { ctrl, video, channels ->
+                        val summary = video?.summary ?: return@combine null
+                        val name = summary.siteName?.takeIf { it.isNotBlank() }
+                            ?: channels.firstOrNull { it.id == summary.siteId }?.name
+                        ctrl to summary.copy(siteName = name)
+                    }.filterNotNull().distinctUntilChanged().collect { (ctrl, summary) ->
+                        ctrl?.updateMetadata(summary)
+                    }
+                }
                 if (offline != null) {
                     launch {
                         repo.video(code).collect { video ->

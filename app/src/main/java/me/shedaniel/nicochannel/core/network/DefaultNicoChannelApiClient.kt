@@ -32,6 +32,7 @@ class DefaultNicoChannelApiClient(
     private val base = baseUrl.trimEnd('/')
     private val requests = RequestCoalescer<JsonObject>()
     private val sites = recent<Long>()
+    private val articleLinks = recent<Pair<Long, String>>()
     private val articles = recent<ArticleSummary>()
     private val videos = recent<VideoDetail>()
     private val templates = recent<String>()
@@ -48,6 +49,7 @@ class DefaultNicoChannelApiClient(
     internal fun resetAccount() {
         member = null
         sites.clear()
+        articleLinks.clear()
         articles.clear()
         videos.clear()
         templates.clear()
@@ -246,8 +248,9 @@ class DefaultNicoChannelApiClient(
 
     override suspend fun article(articleCode: String): ArticleDetail {
         val known = knownArticle(articleCode)
-        val site = known?.siteId ?: 1
-        val theme = known?.themeRelativeUrl ?: "news"
+        val link = articleLinks[articleCode]
+        val site = known?.siteId ?: link?.first ?: 1
+        val theme = link?.second ?: known?.themeRelativeUrl ?: "news"
         val data = api("fanclub_sites/$site/article_themes/$theme/articles/$articleCode", ARTICLES, site).obj("article")
         val row = data["article"] as? JsonObject ?: data
         val item = row.articleSummary(site, known).copy(articleCode = articleCode)
@@ -270,13 +273,26 @@ class DefaultNicoChannelApiClient(
             }
     }
 
+    private suspend fun provider(slug: String) = api("content_providers/channels", SEARCH)
+        .rows("content_providers").find { it.str("domain")?.trimEnd('/') == "$ORIGIN/$slug" }
+        ?.obj("fanclub_site")
+
+    internal suspend fun resolveLink(link: NicoChannelDeepLink, slug: String, cachedId: Long?, online: Boolean): Long? {
+        val id = cachedId ?: if (online) provider(slug)?.num("id") else null
+        if (id != null) when (link) {
+            is NicoChannelDeepLink.Video -> sites[link.contentCode] = id
+            is NicoChannelDeepLink.Article -> articleLinks[link.articleCode] = id to link.theme
+            else -> Unit
+        }
+        return id
+    }
+
     override suspend fun search(query: String, page: Int): SearchResults = coroutineScope {
         val link = query.toHttpUrlOrNull()
         if (link != null && link.scheme == "https" && link.host == "nicochannel.jp") {
             val parts = link.pathSegments
             if (parts.size == 3 && parts[1] == "video" && parts[2].matches(Regex("[A-Za-z0-9_-]+"))) {
-                val channel = api("content_providers/channels", SEARCH).rows("content_providers")
-                    .find { it.str("domain")?.trimEnd('/') == "$ORIGIN/${parts[0]}" }?.obj("fanclub_site")
+                val channel = provider(parts[0])
                 val id = channel?.num("id") ?: return@coroutineScope SearchResults(emptyList(), emptyList(), emptyList())
                 val code = parts[2]
                 sites[code] = id

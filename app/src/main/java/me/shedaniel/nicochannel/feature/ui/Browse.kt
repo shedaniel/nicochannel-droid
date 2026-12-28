@@ -34,8 +34,9 @@ import me.shedaniel.nicochannel.core.model.*
 @Composable
 private fun link(url: String): () -> Unit {
     val handler = LocalUriHandler.current
+    val open = LocalOpenLink.current ?: handler::openUri
     return {
-        if (url.toUri().scheme == "https") runCatching { handler.openUri(url) }
+        if (url.toUri().scheme == "https") runCatching { open(url) }
     }
 }
 
@@ -280,7 +281,7 @@ private fun ChannelHeader(channel: ChannelSummary, detail: ChannelDetail?, model
                 }
             }
             if (channel.description.isNotBlank()) {
-                Text(channel.description, Modifier.animateContentSize(), maxLines = if (expanded) Int.MAX_VALUE else 3,
+                Text(linkedDescription(channel.description), Modifier.animateContentSize(), maxLines = if (expanded) Int.MAX_VALUE else 3,
                     overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
                     onTextLayout = { if (!expanded) overflow = it.hasVisualOverflow })
                 if (expanded || overflow) TextButton({ expanded = !expanded }) {

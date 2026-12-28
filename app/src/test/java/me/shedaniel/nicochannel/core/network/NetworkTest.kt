@@ -230,6 +230,16 @@ class NetworkTest {
         assertTrue(next().path!!.endsWith("page=2"))
     }
 
+    @Test fun uncachedArticleLinkResolvesSiteAndTheme() = runBlocking {
+        reply(""""content_providers":[{"domain":"https://nicochannel.jp/studio","fanclub_site":{"id":839}}]""")
+        reply(""""article":{"id":42,"title":"Report"}""")
+        val link = NicoChannelDeepLink.Article("ar123", "reports", "studio")
+        assertEquals(839L, api.resolveLink(link, link.slug, null, true))
+        assertEquals(839L, api.article(link.articleCode).summary.siteId)
+        assertEquals("/fc/content_providers/channels", next().path)
+        assertEquals("/fc/fanclub_sites/839/article_themes/reports/articles/ar123", next().path)
+    }
+
     @Test fun pastedVideoLinkResolvesItsChannelBeforeFetchingDetail() = runBlocking {
         reply(""""content_providers":[{"domain":"https://nicochannel.jp/studio","fanclub_site":{"id":839}}]""")
         reply(""""video_page":{"title":"Archive","content_code":"sm123"}""")

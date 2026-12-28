@@ -1,6 +1,19 @@
 package me.shedaniel.nicochannel.feature.player
 
+import me.shedaniel.nicochannel.feature.ui.linkedDescription
 import android.view.KeyEvent
+import android.view.LayoutInflater
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.heading
@@ -108,8 +121,15 @@ fun PlayerScreen(
         else -> onBack
     }
     BackHandler(!minimized && !pip && leave != null) { leave?.invoke() }
-    if (minimized && !pip) {
-        MiniPlayer(ctrl, ui, expand = { onMinimized?.invoke(false) }, close = {
+    val expansion = remember { Animatable(0f) }
+    var miniX by rememberSaveable { mutableFloatStateOf(1f) }
+    var miniY by rememberSaveable { mutableFloatStateOf(1f) }
+    LaunchedEffect(minimized, pip) {
+        if (pip) expansion.snapTo(1f)
+        else expansion.animateTo(if (minimized) 0f else 1f, tween(280))
+    }
+    if (minimized && !pip && expansion.value == 0f) {
+        MiniPlayer(ctrl, ui, miniX, miniY, { x, y -> miniX = x; miniY = y }, expand = { onMinimized?.invoke(false) }, close = {
             ctrl.player.pause()
             onBack?.invoke()
         })
@@ -137,7 +157,51 @@ fun PlayerScreen(
         message?.let { snackbar.showSnackbar(it) }
         model.message.value = null
     }
-    BoxWithConstraints(modifier.fillMaxSize().focusRequester(focus).onPreviewKeyEvent { event ->
+    var drag by remember { mutableFloatStateOf(0f) }
+    val offset by animateFloatAsState(drag, tween(75))
+    val zoom = remember(full) { Animatable(if (pip) 1f else .95f) }
+    LaunchedEffect(full) { zoom.animateTo(1f, tween(220)) }
+    val safe = WindowInsets.safeDrawing
+    val direction = LocalLayoutDirection.current
+    var frame by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var videoBounds by remember { mutableStateOf(Rect.Zero) }
+    BoxWithConstraints(modifier.fillMaxSize().graphicsLayer {
+        val collapse = if (pip) 0f else 1f - expansion.value
+        val source = videoBounds
+        if (collapse > 0f && source.width > 0f) {
+            val margin = 12.dp.toPx()
+            val left = safe.getLeft(this, direction) + margin
+            val top = safe.getTop(this) + margin
+            val availableWidth = (size.width - left - safe.getRight(this, direction) - margin).coerceAtLeast(0f)
+            val availableHeight = (size.height - top - safe.getBottom(this) - margin).coerceAtLeast(0f)
+            val width = minOf(if (availableWidth >= 600.dp.toPx()) 320.dp.toPx() else 212.dp.toPx(),
+                availableWidth, availableHeight * 16 / 9)
+            val x = left + (availableWidth - width) * miniX
+            val y = top + (availableHeight - width * 9 / 16) * miniY
+            transformOrigin = TransformOrigin(0f, 0f)
+            val ratio = width / source.width
+            scaleX = 1f + collapse * (ratio - 1f)
+            scaleY = scaleX
+            translationX = (x - source.left * ratio) * collapse
+            translationY = (y - source.top * ratio) * collapse
+            alpha = 1f - collapse * .3f
+        } else {
+            scaleX = 1f
+            scaleY = 1f
+            translationX = 0f
+            translationY = 0f
+            alpha = 1f
+        }
+    }.onPlaced { frame = it }.drawWithContent {
+        val collapse = if (pip) 0f else 1f - expansion.value
+        val source = videoBounds
+        if (collapse == 0f || source.isEmpty) drawContent()
+        else clipRect(source.left * collapse, source.top * collapse,
+            size.width + (source.right - size.width) * collapse,
+            size.height + (source.bottom - size.height) * collapse) {
+            this@drawWithContent.drawContent()
+        }
+    }.background(MaterialTheme.colorScheme.surface).focusRequester(focus).onPreviewKeyEvent { event ->
         val key = event.nativeKeyEvent
         !typing && !ui.confirmation && key.action == KeyEvent.ACTION_DOWN && !key.isCtrlPressed &&
             !key.isAltPressed && PlayerKeyHandler.dispatch(key.keyCode, action)
@@ -152,12 +216,18 @@ fun PlayerScreen(
             onDispose { ctrl.player.removeListener(listener) }
         }
         val video: @Composable (Modifier) -> Unit = { size ->
-            Box(size.background(Color.Black), contentAlignment = Alignment.Center) {
+            Box(size.onPlaced { coordinates ->
+                frame?.let { videoBounds = it.localBoundingBoxOf(coordinates, clipBounds = false) }
+            }.background(Color.Black), contentAlignment = Alignment.Center) {
                 AndroidView(
-                    factory = { PlayerView(it).apply { useController = false } },
+                    factory = { LayoutInflater.from(it).inflate(R.layout.player_surface, null) as PlayerView },
                     update = { it.player = ctrl.player },
                     onRelease = { it.player = null },
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                        translationY = offset
+                        scaleX = zoom.value
+                        scaleY = zoom.value
+                    },
                 )
                 DanmakuOverlay(comments, ui.player.danmaku, { ctrl.player.currentPosition },
                     Modifier.aspectRatio(aspect).clipToBounds())
@@ -176,7 +246,15 @@ fun PlayerScreen(
                             if (onSettings != null) TextButton(onSettings) { Text(stringResource(R.string.player_settings)) }
                         }
                         ui.error != null -> Button({ model.open(request, force = true) }, Modifier.playerInsets()) { Text(stringResource(R.string.player_retry)) }
-                        else -> PlayerControls(ui, ctrl, full, helper, interacting, action,
+                        else -> PlayerControls(ui, ctrl, full, helper, { drag = it }, { swipe ->
+                            when (swipe) {
+                                PlayerSwipe.MINIMIZE -> if (onMinimized != null) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onMinimized(true)
+                                }
+                                else -> action(Action.FULLSCREEN)
+                            }
+                        }, interacting, action,
                             detail?.summary?.title.orEmpty(), navigateBack)
                     }
                 }
@@ -296,7 +374,7 @@ private fun VideoInfo(detail: VideoDetail?, channelRow: (@Composable (VideoSumma
     var overflow by remember(detail.description) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer,
         MaterialTheme.shapes.medium).padding(horizontal = 14.dp, vertical = 12.dp)) {
-        Text(detail.description, style = MaterialTheme.typography.bodyMedium,
+        Text(linkedDescription(detail.description), style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = if (expanded) Int.MAX_VALUE else 2,
             overflow = TextOverflow.Ellipsis, onTextLayout = { if (!expanded) overflow = it.hasVisualOverflow })
         if (expanded || overflow) TextButton({ expanded = !expanded }) {
@@ -384,6 +462,7 @@ private fun CommentPanel(
 
 @Composable
 private fun MiniPlayer(controller: PlayerController, ui: PlaybackUi,
+    x: Float, y: Float, move: (Float, Float) -> Unit,
     expand: () -> Unit, close: () -> Unit) {
     val density = LocalDensity.current
     val shape = MaterialTheme.shapes.medium
@@ -392,18 +471,18 @@ private fun MiniPlayer(controller: PlayerController, ui: PlaybackUi,
         val width = minOf(if (maxWidth >= 600.dp) 320.dp else 212.dp, maxWidth, maxHeight * 16 / 9)
         val dx = with(density) { (maxWidth - width).toPx().coerceAtLeast(0f) }
         val dy = with(density) { (maxHeight - width * 9 / 16).toPx().coerceAtLeast(0f) }
-        var x by rememberSaveable { mutableFloatStateOf(1f) }
-        var y by rememberSaveable { mutableFloatStateOf(1f) }
-        Box(Modifier.offset { IntOffset((dx * x).roundToInt(), (dy * y).roundToInt()) }
+        val currentX by rememberUpdatedState(x)
+        val currentY by rememberUpdatedState(y)
+        Box(Modifier.absoluteOffset { IntOffset((dx * x).roundToInt(), (dy * y).roundToInt()) }
             .width(width).aspectRatio(16f / 9).shadow(10.dp, shape).clip(shape).background(Color.Black)
             .pointerInput(dx, dy) {
                 detectDragGestures { change, drag ->
                     change.consume()
-                    if (dx > 0) x = (x + drag.x / dx).coerceIn(0f, 1f)
-                    if (dy > 0) y = (y + drag.y / dy).coerceIn(0f, 1f)
+                    move(if (dx > 0) (currentX + drag.x / dx).coerceIn(0f, 1f) else currentX,
+                        if (dy > 0) (currentY + drag.y / dy).coerceIn(0f, 1f) else currentY)
                 }
             }) {
-            AndroidView(factory = { PlayerView(it).apply { useController = false } },
+            AndroidView(factory = { LayoutInflater.from(it).inflate(R.layout.player_surface, null) as PlayerView },
                 update = { it.player = controller.player }, onRelease = { it.player = null },
                 modifier = Modifier.matchParentSize())
             Box(Modifier.matchParentSize().clickable(onClickLabel = stringResource(R.string.expand_video), onClick = expand))

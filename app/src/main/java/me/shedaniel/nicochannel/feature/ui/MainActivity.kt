@@ -2,7 +2,10 @@
 
 package me.shedaniel.nicochannel.feature.ui
 
+import android.content.Intent
 import android.os.Bundle
+import androidx.compose.animation.core.tween
+import kotlinx.coroutines.CancellationException
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.*
 import androidx.activity.enableEdgeToEdge
@@ -53,9 +56,36 @@ private sealed class Page(val key: String) {
     data object Alerts : Page("alerts")
 }
 
+private val Page.depth get() = when (this) {
+    is Page.Primary -> 0
+    is Page.Detail -> 1
+    is Page.Article -> 2
+    Page.Alerts -> 3
+}
+
 class MainActivity : ComponentActivity() {
+    internal var pendingLink by mutableStateOf<PendingLink?>(null)
+    private val openLink: (String) -> Unit = { pendingLink = PendingLink(it) }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        receive(intent, cold = false)
+    }
+
+    private fun receive(intent: Intent, cold: Boolean) {
+        if (intent.action != Intent.ACTION_VIEW) return
+        val url = intent.dataString ?: return
+        pendingLink = null
+        if (NicoChannelDeepLink.parse(url) == null || (application as NicoChannelApplication).container.repository == null) {
+            ExternalBrowserHelper.open(this, url)
+            if (cold) finish()
+        } else pendingLink = PendingLink(url, cold)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) receive(intent, cold = true)
+        if (isFinishing) return
         applyPlayerOrientation(fullscreen = false)
         enableEdgeToEdge()
         val container = (application as NicoChannelApplication).container
@@ -69,51 +99,60 @@ class MainActivity : ComponentActivity() {
             val pkce = container.pkce
             if (repository != null && settings != null && sync != null && session != null &&
                 network != null && telemetry != null) {
-                NicoChannelApp(
-                    repository, settings, sync, session, network, telemetry,
-                    downloads = container.downloads,
-                    loginContent = { back ->
-                        if (pkce == null) {
-                            CrashFallbackScreen(back)
-                        } else {
-                            val scope = rememberCoroutineScope()
-                            val authorization = remember(pkce) { pkce.authorize() }
-                            var exchanging by remember { mutableStateOf(false) }
-                            var exchangeFailed by remember { mutableStateOf(false) }
-                            when {
-                                exchangeFailed -> EmptyState(R.string.login_error) {
-                                    exchangeFailed = false
-                                    back()
-                                }
-                                exchanging -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator()
-                                }
-                                else -> AuthWebViewScreen(
-                                    authorizeUrl = authorization.url,
-                                    onCodeCaptured = { code, state ->
-                                        exchanging = true
-                                        scope.launch {
-                                            runCatching {
-                                                val callback = "$REDIRECT?code=${android.net.Uri.encode(code)}" +
-                                                    (state?.let { "&state=${android.net.Uri.encode(it)}" } ?: "")
-                                                val tokens = pkce.exchange(callback, authorization)
-                                                session.signIn(tokens)
-                                                runCatching { repository.refreshNotifications(force = true) }
-                                                runCatching { repository.refreshPortal(force = true) }
-                                            }.onSuccess {
-                                                back()
-                                            }.onFailure {
-                                                exchanging = false
-                                                exchangeFailed = true
-                                            }
-                                        }
-                                    },
-                                    onCancel = back,
-                                )
-                            }
+                val browser = remember {
+                    object : UriHandler {
+                        override fun openUri(uri: String) {
+                            check(ExternalBrowserHelper.open(this@MainActivity, uri))
                         }
-                    },
-                )
+                    }
+                }
+                CompositionLocalProvider(LocalOpenLink provides openLink, LocalUriHandler provides browser) {
+                    NicoChannelApp(
+                        repository, settings, sync, session, network, telemetry,
+                        downloads = container.downloads,
+                        loginContent = { back ->
+                            if (pkce == null) {
+                                CrashFallbackScreen(back)
+                            } else {
+                                val scope = rememberCoroutineScope()
+                                val authorization = remember(pkce) { pkce.authorize() }
+                                var exchanging by remember { mutableStateOf(false) }
+                                var exchangeFailed by remember { mutableStateOf(false) }
+                                when {
+                                    exchangeFailed -> EmptyState(R.string.login_error) {
+                                        exchangeFailed = false
+                                        back()
+                                    }
+                                    exchanging -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        CircularProgressIndicator()
+                                    }
+                                    else -> AuthWebViewScreen(
+                                        authorizeUrl = authorization.url,
+                                        onCodeCaptured = { code, state ->
+                                            exchanging = true
+                                            scope.launch {
+                                                runCatching {
+                                                    val callback = "$REDIRECT?code=${android.net.Uri.encode(code)}" +
+                                                        (state?.let { "&state=${android.net.Uri.encode(it)}" } ?: "")
+                                                    val tokens = pkce.exchange(callback, authorization)
+                                                    session.signIn(tokens)
+                                                    runCatching { repository.refreshNotifications(force = true) }
+                                                    runCatching { repository.refreshPortal(force = true) }
+                                                }.onSuccess {
+                                                    back()
+                                                }.onFailure {
+                                                    exchanging = false
+                                                    exchangeFailed = true
+                                                }
+                                            }
+                                        },
+                                        onCancel = back,
+                                    )
+                                }
+                            }
+                        },
+                    )
+                }
             } else NicoChannelTheme { Surface { CrashFallbackScreen { recreate() } } }
         }
     }
@@ -220,6 +259,36 @@ private fun AppShell(
                 val play: (String) -> Unit = { video = it; downloadEpoch = null; minimized = false }
                 val read: (String) -> Unit = { articleSource = channel; article = it }
                 val open: (Long) -> Unit = { channel = it; article = null }
+                val activity = LocalActivity.current as? MainActivity
+                val pending = activity?.pendingLink
+                LaunchedEffect(pending) {
+                    if (pending == null) return@LaunchedEffect
+                    val route = NicoChannelDeepLink.parse(pending.url)
+                    val id = try {
+                        route?.let { (channels.repo as? LocalFirstNicoChannelRepository)?.resolveLink(it) }
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (_: Exception) { null }
+                    if (activity.pendingLink !== pending) return@LaunchedEffect
+                    activity.pendingLink = null
+                    if (route == null || (route is NicoChannelDeepLink.Channel && id == null)) {
+                        ExternalBrowserHelper.open(activity, pending.url)
+                        if (pending.cold) activity.finish()
+                        return@LaunchedEffect
+                    }
+                    login = false
+                    alerts = false
+                    minimized = video != null
+                    when (route) {
+                        NicoChannelDeepLink.Home -> select(0)
+                        is NicoChannelDeepLink.Video -> play(route.contentCode)
+                        is NicoChannelDeepLink.Channel -> open(requireNotNull(id))
+                        is NicoChannelDeepLink.Article -> {
+                            articleSource = id
+                            article = route.articleCode
+                        }
+                    }
+                }
                 val main: @Composable (Int) -> Unit = { index ->
                     when (index) {
                         0 -> HomeScreen(home, channels, play, open)
@@ -238,10 +307,10 @@ private fun AppShell(
                         else -> SettingsScreen(prefs, config) { login = true }
                     }
                 }
-                when {
-                    login -> loginContent(back)
-                    expanded -> Unit
-                    else -> Row(Modifier.safeDrawingPadding()) {
+                androidx.compose.animation.AnimatedVisibility(!expanded && !login,
+                    enter = fadeIn() + scaleIn(initialScale = .96f) + slideInHorizontally { -it / 12 },
+                    exit = fadeOut(tween(300)) + scaleOut(targetScale = .96f)) {
+                    Row(Modifier.safeDrawingPadding()) {
                         Scaffold(Modifier.weight(1f), contentWindowInsets = WindowInsets(0),
                             snackbarHost = { SnackbarHost(snackbar) },
                             topBar = {
@@ -317,8 +386,19 @@ private fun AppShell(
                             }
                             AnimatedContent(route, Modifier.fillMaxSize().padding(padding),
                                 transitionSpec = {
-                                    (fadeIn() + slideInHorizontally { it / 12 }) togetherWith
-                                        (fadeOut() + slideOutHorizontally { -it / 12 })
+                                    val from = initialState
+                                    val to = targetState
+                                    when {
+                                        from is Page.Primary && to is Page.Primary -> {
+                                            val direction = if (to.index > from.index) 1 else -1
+                                            slideInHorizontally { direction * it } togetherWith
+                                                slideOutHorizontally { -direction * it }
+                                        }
+                                        to.depth < from.depth -> ((slideInHorizontally { -it / 8 } + fadeIn()) togetherWith
+                                            slideOutHorizontally { it }).apply { targetContentZIndex = -1f }
+                                        else -> slideInHorizontally { it } togetherWith
+                                            (scaleOut(targetScale = .95f) + fadeOut())
+                                    }
                                 }) { page ->
                                 holder.SaveableStateProvider(page.key) {
                                     when (page) {
@@ -344,6 +424,10 @@ private fun AppShell(
                             }
                         }
                     }
+                }
+                androidx.compose.animation.AnimatedVisibility(login,
+                    enter = slideInHorizontally { it }, exit = slideOutHorizontally { it }) {
+                    Surface(Modifier.fillMaxSize()) { loginContent(back) }
                 }
                 if (!login) video?.let { code ->
                     val settings: () -> Unit = { video = null; select(3) }

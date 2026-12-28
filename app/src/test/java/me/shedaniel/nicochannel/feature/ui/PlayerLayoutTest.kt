@@ -1,6 +1,10 @@
 package me.shedaniel.nicochannel.feature.ui
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import me.shedaniel.nicochannel.feature.player.PlayerSwipe
+import me.shedaniel.nicochannel.feature.player.playerSwipes
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalUriHandler
@@ -34,6 +38,29 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class PlayerLayoutTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun swipesCancelSurfaceTaps() {
+        var taps = 0
+        val swipes = mutableListOf<PlayerSwipe>()
+        compose.setContent {
+            Box(Modifier.size(240.dp).testTag("video")
+                .pointerInput(Unit) { detectTapGestures(onTap = { taps++ }, onDoubleTap = { taps += 2 }) }
+                .playerSwipes(false, {}) { swipes.add(it) })
+        }
+        val video = compose.onNodeWithTag("video")
+        video.performTouchInput { swipeUp() }
+        video.performTouchInput { swipeDown() }
+        video.performTouchInput { swipeLeft() }
+        compose.mainClock.advanceTimeBy(500)
+        assertEquals(0, taps)
+        assertEquals(listOf(PlayerSwipe.ENTER_FULLSCREEN, PlayerSwipe.MINIMIZE), swipes)
+        video.performTouchInput { click() }
+        compose.mainClock.advanceTimeBy(500)
+        assertEquals(1, taps)
+        video.performTouchInput { doubleClick() }
+        compose.mainClock.advanceTimeBy(500)
+        assertEquals(3, taps)
+    }
 
     @Test fun lockedPlayerActionsScrollWhileBackStaysVisibleAtDoubleFontScale() {
         val signedIn = mutableStateOf(false)
@@ -80,6 +107,31 @@ class PlayerLayoutTest {
         }
         compose.onNodeWithTag("surface").assertWidthIsEqualTo(300.dp)
         compose.onNodeWithTag("interactive").assertWidthIsEqualTo(268.dp).assertHeightIsEqualTo(260.dp)
+    }
+
+    @Test fun horizontalSeekStaysWithSlider() {
+        lateinit var label: String
+        var dragged = false
+        var surfaceActions = 0
+        compose.setContent {
+            label = stringResource(R.string.player_position)
+            Box(Modifier.width(300.dp)
+                .pointerInput(Unit) { detectTapGestures { surfaceActions++ } }
+                .playerSwipes(false, {}) { surfaceActions++ }) {
+                SeekBar(PlayerState(positionMs = 30000, durationMs = 60000), null,
+                    { if (it != null && it > 30000) dragged = true }, {})
+            }
+        }
+        val slider = compose.onNodeWithContentDescription(label)
+        slider.performTouchInput { swipeRight() }
+        compose.waitForIdle()
+        assertEquals(0, surfaceActions)
+        dragged = false
+        // Drag the playhead from the middle of the timeline.
+        slider.performTouchInput { swipeRight(startX = centerX, endX = width * .9f) }
+        compose.waitForIdle()
+        assertEquals(true, dragged)
+        assertEquals(0, surfaceActions)
     }
 
     @Test fun longTimestampsAtDoubleFontScaleLeaveFullSliderWidth() {

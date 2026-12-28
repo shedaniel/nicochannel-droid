@@ -68,6 +68,17 @@ class LocalFirstNicoChannelRepository internal constructor(
         }
     }
 
+    internal suspend fun resolveLink(link: NicoChannelDeepLink): Long? {
+        val slug = when (link) {
+            NicoChannelDeepLink.Home -> return null
+            is NicoChannelDeepLink.Channel -> link.slug
+            is NicoChannelDeepLink.Video -> link.slug
+            is NicoChannelDeepLink.Article -> link.slug
+        }
+        val cached = channels().first().firstOrNull { it.slug?.trim('/') == slug }?.id
+        return (api as? DefaultNicoChannelApiClient)?.resolveLink(link, slug, cached, online) ?: cached
+    }
+
     internal val accountGeneration get() = queue.generation
     private val states = queue.dao.states().map(::Overrides)
     private val online get() = network.connectionState.value != ConnectionState.OFFLINE
