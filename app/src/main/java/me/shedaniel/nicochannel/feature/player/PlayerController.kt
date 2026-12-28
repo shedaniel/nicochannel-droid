@@ -1,0 +1,227 @@
+package me.shedaniel.nicochannel.feature.player
+
+import android.content.Context
+import androidx.media3.common.*
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import me.shedaniel.nicochannel.AppContainer
+import me.shedaniel.nicochannel.core.model.*
+
+data class PlaybackUi(
+    val player: PlayerState = PlayerState(),
+    val confirmation: Boolean = false,
+    val error: String? = null,
+    val speed: Float = 1f,
+    val quality: VideoQuality = VideoQuality.AUTO,
+    val audioOnly: Boolean = false,
+)
+
+/** Lives with the service so notification actions and background playback share the same clock. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+class PlayerController(context: Context, private val container: AppContainer) : Player.Listener {
+    val player = ExoPlayer.Builder(context).build().apply {
+        setAudioAttributes(AudioAttributes.DEFAULT, true)
+        setHandleAudioBecomingNoisy(true)
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val writes = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val writeLock = Mutex()
+    private val ui = MutableStateFlow(PlaybackUi())
+    val state = ui.asStateFlow()
+    private var settings = AppSettings()
+    private var network = ConnectionState.OFFLINE
+    private var request: PlayerLaunchRequest? = null
+    private var sessionJob: Job? = null
+    private var load: Job? = null
+    private var visible = true
+    private var allowedOnce = false
+    private var resumeAfterGuard = true
+    private var guardedPosition: Long? = null
+    private var lastSave: Pair<String, Long>? = null
+
+    init {
+        player.addListener(this)
+        scope.launch {
+            while (true) {
+                delay(250)
+                if (player.isPlaying) snapshot()
+            }
+        }
+        scope.launch {
+            while (true) {
+                delay(5000)
+                if (player.isPlaying) save()
+            }
+        }
+    }
+
+    fun open(next: PlayerLaunchRequest) {
+        if (request == next && ui.value.error == null) return
+        sessionJob?.cancel()
+        load?.cancel()
+        save()
+        player.stop()
+        player.clearMediaItems()
+        request = next
+        allowedOnce = false
+        guardedPosition = null
+        resumeAfterGuard = true
+        ui.value = PlaybackUi(player = PlayerState(contentCode = next.contentCode, isBuffering = true))
+        sessionJob = scope.launch {
+            var first = true
+            combine(container.settings?.settings ?: flowOf(AppSettings()),
+                container.networkMonitor?.connectionState ?: flowOf(ConnectionState.CELLULAR)) { s, n -> s to n }
+                .collect { (s, n) ->
+                    if (first || settings.defaultPlaybackSpeed != s.defaultPlaybackSpeed)
+                        speed(s.defaultPlaybackSpeed)
+                    if (first || settings.danmakuEnabled != s.danmakuEnabled ||
+                        settings.danmakuOpacity != s.danmakuOpacity || settings.danmakuSpeed != s.danmakuSpeed ||
+                        settings.danmakuFontScale != s.danmakuFontScale) {
+                        ui.update { it.copy(player = it.player.copy(danmaku = DanmakuSettings(
+                            s.danmakuEnabled, s.danmakuOpacity, s.danmakuSpeed, s.danmakuFontScale))) }
+                    }
+                    first = false
+                    settings = s
+                    network = n
+                    applyPolicy()
+                }
+        }
+    }
+
+    fun confirmRoaming() {
+        allowedOnce = true
+        applyPolicy()
+    }
+
+    private fun applyPolicy() {
+        val next = request ?: return
+        if (QualityCapPolicy.requiresConfirmation(network, settings, allowedOnce)) {
+            if (!ui.value.confirmation) {
+                resumeAfterGuard = player.mediaItemCount == 0 || player.playWhenReady
+                guardedPosition = player.currentPosition.takeIf {
+                    player.mediaItemCount > 0 && !player.isCurrentMediaItemLive
+                }
+                save()
+                load?.cancel()
+                player.stop()
+                player.clearMediaItems()
+                ui.update { it.copy(confirmation = true) }
+            }
+            return
+        }
+        val guarded = ui.value.confirmation
+        ui.update { it.copy(confirmation = false) }
+        quality(ui.value.quality, ui.value.audioOnly)
+        if (!visible && !settings.backgroundAudioEnabled) player.pause()
+        if (player.mediaItemCount > 0 || load?.isActive == true) return
+        load = scope.launch {
+            try {
+                val repo = requireNotNull(container.playback)
+                val stream = repo.stream(next.contentCode)
+                ensureActive()
+                val http = DefaultHttpDataSource.Factory().setDefaultRequestProperties(stream.headers)
+                val item = MediaItem.Builder().setMediaId(next.contentCode).setUri(stream.hlsUrl)
+                    .setMimeType(MimeTypes.APPLICATION_M3U8).build()
+                val source = HlsMediaSource.Factory(http).createMediaSource(item)
+                val start = guardedPosition ?: next.startPositionMs ?: (repo as? DefaultPlaybackRepository)?.resumePosition(next.contentCode)
+                if (start != null && start > 0) player.setMediaSource(source, start)
+                else player.setMediaSource(source)
+                player.prepare()
+                player.playWhenReady = (visible || settings.backgroundAudioEnabled) &&
+                    (!guarded || resumeAfterGuard)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                failed()
+            }
+        }
+    }
+
+    fun quality(value: VideoQuality, audioOnly: Boolean) {
+        val (width, height) = QualityCapPolicy.maxSize(network, settings, value)
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setMaxVideoSize(width, height).setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly).build()
+        ui.update { it.copy(quality = value, audioOnly = audioOnly) }
+    }
+
+    fun speed(value: Float) {
+        player.setPlaybackSpeed(value.coerceIn(.5f, 2f))
+        ui.update { it.copy(speed = player.playbackParameters.speed) }
+    }
+
+    fun toggleDanmaku() {
+        ui.update { it.copy(player = it.player.copy(danmaku = it.player.danmaku.run { copy(enabled = !enabled) })) }
+    }
+
+    fun togglePlay() {
+        if (player.playWhenReady && player.playbackState != Player.STATE_ENDED) player.pause()
+        else {
+            if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition()
+            player.play()
+        }
+    }
+
+    fun skip(delta: Long) {
+        if (player.isCurrentMediaItemSeekable)
+            player.seekTo((player.currentPosition + delta).coerceIn(0, player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE))
+    }
+
+    fun setVisible(value: Boolean) {
+        visible = value
+        if (!value) {
+            save()
+            if (!settings.backgroundAudioEnabled) player.pause()
+        }
+    }
+
+    private fun save() {
+        val code = player.currentMediaItem?.mediaId ?: return
+        if (player.isCurrentMediaItemLive || player.isCurrentMediaItemDynamic) return
+        val position = player.currentPosition
+        if (player.playbackState == Player.STATE_IDLE || lastSave == (code to position)) return
+        lastSave = code to position
+        writes.launch {
+            writeLock.withLock {
+                try {
+                    withContext(Dispatchers.IO) { container.playback?.saveProgress(code, position) }
+                } catch (_: Exception) {
+                    withContext(Dispatchers.Main) { if (lastSave == (code to position)) lastSave = null }
+                }
+            }
+        }
+    }
+
+    private fun snapshot() {
+        ui.update { it.copy(player = it.player.copy(
+            positionMs = player.currentPosition.coerceAtLeast(0),
+            durationMs = player.duration.takeIf { d -> d > 0 },
+            isPlaying = player.isPlaying,
+            isBuffering = player.playbackState == Player.STATE_BUFFERING,
+            isLive = player.isCurrentMediaItemLive,
+        )) }
+    }
+
+    override fun onEvents(player: Player, events: Player.Events) {
+        if (!visible && !settings.backgroundAudioEnabled && player.playWhenReady) player.pause()
+        snapshot()
+        if ((events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED) && !player.playWhenReady) ||
+            player.playbackState == Player.STATE_ENDED) save()
+    }
+
+    override fun onPlayerError(error: PlaybackException) = failed()
+    private fun failed() {
+        ui.update { it.copy(error = PlayerStrings.playbackError) }
+    }
+
+    fun release() {
+        save()
+        scope.cancel()
+        player.removeListener(this)
+        player.release()
+    }
+}
