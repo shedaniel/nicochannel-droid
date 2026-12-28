@@ -5,11 +5,13 @@ import androidx.compose.animation.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -21,6 +23,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -54,6 +57,16 @@ internal fun PlayerControls(
     var visible by remember { mutableStateOf(true) }
     var menu by remember { mutableStateOf("") }
     var seek by remember { mutableStateOf<Float?>(null) }
+    val currentAction by rememberUpdatedState(action)
+    val controlsLabel = stringResource(R.string.player_controls)
+    var skipDirection by remember { mutableStateOf<Action?>(null) }
+    var skipCount by remember { mutableIntStateOf(0) }
+    LaunchedEffect(skipCount) {
+        if (skipDirection != null) {
+            delay(500)
+            skipDirection = null
+        }
+    }
     var touching by remember { mutableStateOf(false) }
     LaunchedEffect(interacting, state.isPlaying) { visible = true }
     LaunchedEffect(visible, interacting, touching, menu, seek, state.isPlaying) {
@@ -78,7 +91,20 @@ internal fun PlayerControls(
                     }
                 }
             }
-            .clickable(onClickLabel = stringResource(R.string.player_controls)) { visible = !visible },
+            .semantics { onClick(controlsLabel) { visible = !visible; true } }
+            .pointerInput(controller) {
+                detectTapGestures(
+                    onTap = { visible = !visible },
+                    onDoubleTap = { position ->
+                        if (controller.player.isCurrentMediaItemSeekable) {
+                            val direction = if (position.x < size.width / 2f) Action.REWIND else Action.FORWARD
+                            currentAction(direction)
+                            skipDirection = direction
+                            skipCount++
+                        }
+                    },
+                )
+            },
         contentAlignment = Alignment.Center,
     ) {
         if (state.isBuffering && !visible) CircularProgressIndicator(color = Color.White)
@@ -155,6 +181,22 @@ internal fun PlayerControls(
                 }
                 seek?.let { target ->
                     SeekPreview(controller, target.toLong(), state.durationMs ?: 1L)
+                }
+            }
+        }
+        for (direction in listOf(Action.REWIND, Action.FORWARD)) {
+            val forward = direction == Action.FORWARD
+            AnimatedVisibility(
+                visible = skipDirection == direction,
+                modifier = Modifier.align(if (forward) AbsoluteAlignment.CenterRight else AbsoluteAlignment.CenterLeft),
+                enter = fadeIn(), exit = fadeOut(),
+            ) {
+                Column(Modifier.padding(horizontal = 16.dp).background(Color.Black.copy(alpha = .55f), CircleShape)
+                    .padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(ImageVector.vectorResource(if (forward) R.drawable.ic_forward10 else R.drawable.ic_replay10),
+                        null, tint = Color.White)
+                    Text(stringResource(if (forward) R.string.skip_forward else R.string.skip_back),
+                        color = Color.White, style = MaterialTheme.typography.labelMedium)
                 }
             }
         }

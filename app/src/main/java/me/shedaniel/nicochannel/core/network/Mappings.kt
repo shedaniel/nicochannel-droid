@@ -8,16 +8,25 @@ internal fun JsonObject.banner() = PortalBanner(
     str("image_url", "banner_image_url").orEmpty(), str("url", "link_url").orEmpty(),
 )
 
+private fun JsonObject.channelFlag(key: String): Boolean? = when (str(key)) {
+    "true", "1" -> true
+    "false", "0" -> false
+    else -> null
+}
+
 internal fun JsonObject.channelSummary(id: Long = 1): ChannelSummary {
     val design = obj("current_fanclub_design", "fanclub_design")
     val colors = design.obj("design_color_theme").rows("design_color_theme_details")
+    val following = channelFlag("is_following")
+    val member = if (get("fanclub_membership") is JsonObject) true else channelFlag("fanclub_membership")
     return ChannelSummary(
         num("id") ?: id, str("slug", "relative_url"), str("fanclub_site_name").orEmpty(),
         str("description").orEmpty(), design.str("app_icon_url"), design.str("app_cover_image_url"),
         (colors.find { it.obj("design_color_type").num("id") == 2L } ?: colors.firstOrNull())?.str("color_code"),
-        flag("is_following"), get("fanclub_membership") is JsonObject || flag("fanclub_membership"),
+        following == true, member == true,
         flag("is_live_now"), flag("is_new_site"), rows("site_hashtags").mapNotNull { it.str("hashtag_name") },
         str("last_published_at"),
+        followStateKnown = following != null, membershipStateKnown = member != null,
     )
 }
 

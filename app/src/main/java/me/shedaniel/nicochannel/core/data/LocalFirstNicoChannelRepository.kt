@@ -129,7 +129,22 @@ class LocalFirstNicoChannelRepository internal constructor(
     }
 
     private suspend fun save(results: SearchResults, started: Long): SearchResults {
-        val channels = results.channels
+        // Directory, search and page_base_info share a row but may supply different fields.
+        val cachedChannels = results.channels.map { it.id }.chunked(900)
+            .flatMap { cache.channelDataFor(it) }.map { it.decode<ChannelSummary>() }.associateBy { it.id }
+        val channels = results.channels.map { row ->
+            val cached = cachedChannels[row.id] ?: return@map row
+            row.copy(
+                isFollowing = if (row.followStateKnown) row.isFollowing else cached.isFollowing,
+                isMember = if (row.membershipStateKnown) row.isMember else cached.isMember,
+                name = row.name.ifBlank { cached.name },
+                description = row.description.ifBlank { cached.description },
+                slug = row.slug?.takeIf { it.isNotBlank() } ?: cached.slug,
+                iconUrl = row.iconUrl?.takeIf { it.isNotBlank() } ?: cached.iconUrl,
+                coverUrl = row.coverUrl?.takeIf { it.isNotBlank() } ?: cached.coverUrl,
+                accentColorHex = row.accentColorHex?.takeIf { it.isNotBlank() } ?: cached.accentColorHex,
+            )
+        }
         // Preserve cached preferences when the server omits a field or returns null.
         val incompleteVideos = results.videos.filter { !it.likeStateKnown || it.siteName.isNullOrBlank() }.map { it.contentCode }
         val unknownBookmarks = results.articles.filterNot { it.bookmarkStateKnown }.map { it.articleCode }
@@ -151,7 +166,7 @@ class LocalFirstNicoChannelRepository internal constructor(
         cache.saveVideos(videos.map { VideoEntity(it.contentCode, it.siteId, it.title, it.json()) })
         cache.saveArticles(articles.map { ArticleEntity(it.articleCode, it.siteId, "${it.title} ${it.excerpt.orEmpty()}", it.json()) })
         // Retire only fields acknowledged before the request started. Pending writes always win.
-        queue.dao.retire(FOLLOW_CHANNEL, channels.map { it.id.toString() }, started)
+        queue.dao.retire(FOLLOW_CHANNEL, channels.filter { it.followStateKnown }.map { it.id.toString() }, started)
         val codes = videos.map { it.contentCode }
         queue.dao.retire(WATCH_PROGRESS, codes, started)
         return SearchResults(channels, videos, articles)

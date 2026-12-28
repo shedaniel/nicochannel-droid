@@ -17,6 +17,8 @@ data class ChannelSummary(
     val isNew: Boolean,
     val hashtags: List<String>,
     val lastPublishedAt: String? = null,
+    val followStateKnown: Boolean = true,
+    val membershipStateKnown: Boolean = true,
 )
 
 @Serializable

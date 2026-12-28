@@ -33,6 +33,7 @@ data class DetailRow(val detail: String, val summary: String)
 
 @Dao
 interface CacheDao {
+    @Query("SELECT data FROM ChannelEntity WHERE id IN (:ids)") suspend fun channelDataFor(ids: List<Long>): List<String>
     @Query("SELECT data FROM VideoEntity WHERE code IN (:codes)") suspend fun videoDataFor(codes: List<String>): List<String>
     @Query("SELECT data FROM ArticleEntity WHERE code IN (:codes)") suspend fun articleDataFor(codes: List<String>): List<String>
     @Query("SELECT siteId FROM VideoEntity WHERE code=:code") suspend fun videoSite(code: String): Long?

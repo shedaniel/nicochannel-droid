@@ -6,6 +6,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.test.*
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import me.shedaniel.nicochannel.core.model.*
 import me.shedaniel.nicochannel.core.model.MutationType.*
 import me.shedaniel.nicochannel.core.network.*
@@ -123,6 +125,7 @@ class LocalFirstTest {
     private val comments = mutableListOf<ArticleCommentEntity>()
     private val danmaku = mutableListOf<DanmakuCommentEntity>()
     private val cleared = mutableSetOf<String>()
+    private val channelRows = MutableStateFlow(listOf(channel.json()))
     private val cache = stub<CacheDao> { name, args ->
         when (name) {
             "videoDataFor" -> listOf(video.copy(isLiked = true).json())
@@ -130,7 +133,11 @@ class LocalFirstTest {
             "videoSite" -> video.siteId
             "articleData" -> article.json()
             "articles" -> flowOf(listOf(article.json()))
-            "channels" -> flowOf(listOf(channel.json()))
+            "channels" -> channelRows
+            "channelDataFor" -> channelRows.value
+            "saveChannels" -> (args[0] as List<*>).filterIsInstance<ChannelEntity>().forEach { row ->
+                channelRows.value = listOf(row.data)
+            }
             "videos" -> flowOf(listOf(video.json()))
             "findChannels" -> listOf(channel.json())
             "findVideos" -> listOf(video.json())
@@ -144,7 +151,7 @@ class LocalFirstTest {
             }
             "comments" -> flowOf(comments.map { it.copy(isPending = it.isPending && it.id !in dao.confirmed) })
             "danmaku" -> flowOf(danmaku.map { it.copy(isPending = it.isPending && it.id !in dao.confirmed) })
-            "saveChannels", "saveVideos", "saveArticles", "clearBanners", "clearHeadlines",
+            "saveChannel", "saveVideos", "saveArticles", "clearBanners", "clearHeadlines",
             "insertBanners", "insertHeadlines", "insertNotifications", "saveVideo", "saveArticle" -> Unit
             "clearPendingComments" -> comments.removeAll { it.isPending }
             "clearPendingDanmaku" -> danmaku.removeAll { it.isPending }
@@ -224,6 +231,50 @@ class LocalFirstTest {
         engine.sync()
         assertEquals(1, sent.size)
         assertTrue(dao.rows.isEmpty())
+    }
+
+    @Test fun pageBaseInfoWithoutFollowStateKeepsFollowedChannelOnHome() = runTest {
+        val directory = Json.parseToJsonElement("""
+            {"id":7,"fanclub_site_name":"Music","is_following":true,"fanclub_membership":{},
+             "description":"Concerts","relative_url":"music","fanclub_design":{"app_icon_url":"icon"}}
+        """).jsonObject.channelSummary()
+        val partial = Json.parseToJsonElement("""{"fanclub_site_name":"Music updated"}""").jsonObject.channelDetail(7)
+        val client = object : NicoChannelApiClient by api {
+            override suspend fun channels(page: Int) = listOf(directory)
+            override suspend fun channel(siteId: Long) = partial
+            override suspend fun search(query: String, page: Int) =
+                SearchResults(listOf(partial.summary), emptyList(), emptyList())
+        }
+        val repository = LocalFirstNicoChannelRepository(cache, transaction, client, queue, monitor, settings, CachePolicy()) { now }
+        online()
+        repository.refreshPortal()
+        assertTrue(repository.channels().first().single().isFollowing)
+        repository.refreshChannel(7)
+        val home = repository.channels().first().single()
+        assertTrue(home.isFollowing)
+        assertTrue(home.isMember)
+        assertEquals("Music updated", home.name)
+        assertEquals("Concerts", home.description)
+        assertEquals("music", home.slug)
+        assertEquals("icon", home.iconUrl)
+        assertEquals(home, repository.search("Music").channels.single())
+    }
+
+    @Test fun onlyExplicitFollowStatusRetiresAcknowledgedFollow() = runTest {
+        var response = """{"id":7,"is_following":null}"""
+        val client = object : NicoChannelApiClient by api {
+            override suspend fun channels(page: Int) = listOf(Json.parseToJsonElement(response).jsonObject.channelSummary())
+        }
+        val repository = LocalFirstNicoChannelRepository(cache, transaction, client, queue, monitor, settings, CachePolicy()) { now }
+        repository.setFollowing(7, true)
+        queue.remove(dao.rows.keys.single())
+        now++
+        online()
+        repository.refreshPortal()
+        assertTrue(repository.channels().first().single().isFollowing)
+        response = """{"id":7,"is_following":false}"""
+        repository.refreshPortal(true)
+        assertFalse(repository.channels().first().single().isFollowing)
     }
 
     @Test fun omittedFlagsKeepPreviouslyCachedValuesInSearch() = runTest {
