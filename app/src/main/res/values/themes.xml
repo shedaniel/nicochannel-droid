@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.NicoChannel" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FFFAF4</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>
