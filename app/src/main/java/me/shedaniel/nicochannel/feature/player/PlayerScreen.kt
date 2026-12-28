@@ -125,7 +125,7 @@ fun PlayerScreen(
                 video(Modifier.weight(2f).fillMaxHeight())
                 panel(Modifier.weight(1f).fillMaxHeight())
             }
-            else -> Column(Modifier.fillMaxSize()) {
+            else -> Column(Modifier.fillMaxSize().background(Color.Black).statusBarsPadding()) {
                 video(Modifier.fillMaxWidth().aspectRatio(16f / 9))
                 panel(Modifier.weight(1f).fillMaxWidth())
             }
