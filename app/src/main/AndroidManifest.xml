@@ -15,7 +15,7 @@
         android:theme="@style/Theme.NicoChannel">
         <activity
             android:name=".feature.ui.MainActivity"
-            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboardHidden|keyboard"
             android:exported="true"
             android:supportsPictureInPicture="true">
             <intent-filter>

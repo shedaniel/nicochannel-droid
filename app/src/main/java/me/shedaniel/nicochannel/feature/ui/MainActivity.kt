@@ -43,6 +43,7 @@ import me.shedaniel.nicochannel.core.network.*
 import me.shedaniel.nicochannel.feature.player.PlayerLaunchRequest
 import me.shedaniel.nicochannel.feature.player.PlayerScreen
 import me.shedaniel.nicochannel.feature.player.applyPlayerOrientation
+import me.shedaniel.nicochannel.feature.player.widePlayer
 
 private sealed class Page(val key: String) {
     data class Primary(val index: Int) : Page("tab$index")
@@ -162,16 +163,6 @@ private fun AppShell(
             var minimized by rememberSaveable { mutableStateOf(false) }
             val expanded = video != null && !minimized
             val window = LocalActivity.current?.window
-            val screen = LocalConfiguration.current
-            val widePlayer = screen.screenWidthDp >= 840 ||
-                (screen.screenWidthDp >= 600 && screen.screenWidthDp > screen.screenHeightDp)
-            SideEffect {
-                if (window != null) {
-                    val bars = WindowCompat.getInsetsController(window, window.decorView)
-                    bars.isAppearanceLightStatusBars = !dark && (!expanded || widePlayer)
-                    bars.isAppearanceLightNavigationBars = !dark
-                }
-            }
             var login by rememberSaveable { mutableStateOf(false) }
             var alerts by rememberSaveable { mutableStateOf(false) }
             val back: () -> Unit = {
@@ -204,6 +195,13 @@ private fun AppShell(
             }
             LaunchedEffect(Unit) { home.refresh(force = false) }
             BoxWithConstraints(Modifier.fillMaxSize()) {
+                SideEffect {
+                    if (window != null) {
+                        val bars = WindowCompat.getInsetsController(window, window.decorView)
+                        bars.isAppearanceLightStatusBars = !dark && (!expanded || widePlayer)
+                        bars.isAppearanceLightNavigationBars = !dark
+                    }
+                }
                 val split = maxWidth >= 840.dp
                 val large = LocalDensity.current.fontScale > 1.3f
                 val desktop = maxWidth >= 960.dp && !large

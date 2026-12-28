@@ -54,6 +54,9 @@ import me.shedaniel.nicochannel.core.model.VideoDetail
 import me.shedaniel.nicochannel.core.model.VideoSummary
 import me.shedaniel.nicochannel.feature.player.PlayerKeyHandler.Action
 
+internal val BoxWithConstraintsScope.widePlayer: Boolean
+    get() = maxWidth >= 840.dp || (maxWidth >= 600.dp && maxWidth > maxHeight)
+
 @Composable
 fun PlayerScreen(
     request: PlayerLaunchRequest,
@@ -138,7 +141,7 @@ fun PlayerScreen(
         !typing && !ui.confirmation && key.action == KeyEvent.ACTION_DOWN && !key.isCtrlPressed &&
             !key.isAltPressed && PlayerKeyHandler.dispatch(key.keyCode, action)
     }.focusable()) {
-        val wide = maxWidth >= 840.dp || (maxWidth >= 600.dp && maxWidth > maxHeight)
+        val wide = widePlayer
         var aspect by remember(ctrl) { mutableFloatStateOf(ctrl.player.videoSize.aspect()) }
         DisposableEffect(ctrl) {
             val listener = object : Player.Listener {

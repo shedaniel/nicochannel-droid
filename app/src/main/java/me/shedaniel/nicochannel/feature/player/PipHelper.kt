@@ -3,7 +3,9 @@ package me.shedaniel.nicochannel.feature.player
 import android.app.PictureInPictureParams
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Build
+import android.util.DisplayMetrics
 import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.*
@@ -14,12 +16,21 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 
 internal fun ComponentActivity.applyPlayerOrientation(fullscreen: Boolean) {
-    val phone = resources.configuration.smallestScreenWidthDp < 600
-    requestedOrientation = when {
-        !phone -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    // The current window can be as small as the PiP frame, even on a tablet.
+    val shortestSide = if (Build.VERSION.SDK_INT >= 30) {
+        val bounds = windowManager.maximumWindowMetrics.bounds
+        minOf(bounds.width(), bounds.height())
+    } else {
+        @Suppress("DEPRECATION")
+        val display = DisplayMetrics().also { windowManager.defaultDisplay.getRealMetrics(it) }
+        minOf(display.widthPixels, display.heightPixels)
+    }
+    val orientation = when {
+        shortestSide >= 600 * resources.displayMetrics.density -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         fullscreen -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
     }
+    if (requestedOrientation != orientation) requestedOrientation = orientation
 }
 
 class PipHelper(private val activity: ComponentActivity) {
@@ -34,12 +45,39 @@ class PipHelper(private val activity: ComponentActivity) {
 
     @Composable
     fun observe(playing: Boolean, fullscreen: Boolean): Boolean {
-        var pip by remember { mutableStateOf(activity.isInPictureInPictureMode) }
-        DisposableEffect(activity) {
-            val listener = Consumer<PictureInPictureModeChangedInfo> { pip = it.isInPictureInPictureMode }
+        var pip by remember(activity) { mutableStateOf(activity.isInPictureInPictureMode) }
+        val bars = remember(activity) {
+            WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+        }
+        val originalBehavior = remember(bars) { bars.systemBarsBehavior }
+        fun updateWindow(immersive: Boolean) {
+            activity.applyPlayerOrientation(immersive)
+            if (immersive) {
+                bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                bars.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                bars.systemBarsBehavior = originalBehavior
+                bars.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        DisposableEffect(activity, fullscreen) {
+            // PiP and resize callbacks can arrive in either order on expansion.
+            val listener = Consumer<PictureInPictureModeChangedInfo> {
+                pip = it.isInPictureInPictureMode
+                updateWindow(fullscreen && !pip)
+            }
+            val resize = Consumer<Configuration> { updateWindow(fullscreen && !pip) }
             activity.addOnPictureInPictureModeChangedListener(listener)
+            activity.addOnConfigurationChangedListener(resize)
+            updateWindow(fullscreen && !pip)
             onDispose {
                 activity.removeOnPictureInPictureModeChangedListener(listener)
+                activity.removeOnConfigurationChangedListener(resize)
+            }
+        }
+        DisposableEffect(activity) {
+            onDispose {
+                updateWindow(false)
                 if (supported && Build.VERSION.SDK_INT >= 31) activity.setPictureInPictureParams(params(false))
             }
         }
@@ -52,23 +90,6 @@ class PipHelper(private val activity: ComponentActivity) {
         }
         LaunchedEffect(playing, pip) {
             if (supported && Build.VERSION.SDK_INT >= 31) activity.setPictureInPictureParams(params(playing))
-        }
-        val immersive = fullscreen && !pip
-        DisposableEffect(activity, immersive) {
-            val bars = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
-            val old = bars.systemBarsBehavior
-            if (immersive) {
-                activity.applyPlayerOrientation(fullscreen = true)
-                bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                bars.hide(WindowInsetsCompat.Type.systemBars())
-            }
-            onDispose {
-                if (immersive) {
-                    activity.applyPlayerOrientation(fullscreen = false)
-                    bars.systemBarsBehavior = old
-                    bars.show(WindowInsetsCompat.Type.systemBars())
-                }
-            }
         }
         return pip
     }
