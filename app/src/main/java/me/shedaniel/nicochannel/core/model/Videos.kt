@@ -29,6 +29,11 @@ data class VideoSummary(
     val likeStateKnown: Boolean = true,
 )
 
+fun VideoSummary.formattedDate(): String? {
+    val date = displayDate?.take(10) ?: return null
+    return runCatching { java.time.LocalDate.parse(date).toString().replace('-', '/') }.getOrNull()
+}
+
 @Serializable
 data class VideoDetail(
     val summary: VideoSummary,
@@ -43,6 +48,7 @@ data class VideoDetail(
     val liveFinishedAt: String? = null,
     val resolution: String? = null,
     val audioOnly: Boolean,
+    val requiresMembership: Boolean = summary.isMemberOnly && !summary.hasFreePreview,
 )
 
 @Serializable

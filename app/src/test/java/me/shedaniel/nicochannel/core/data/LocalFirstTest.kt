@@ -176,8 +176,10 @@ class LocalFirstTest {
             val cold = DefaultNicoChannelApiClient(baseUrl = server.url("/fc").toString())
             val repository = LocalFirstNicoChannelRepository(cache, transaction, cold, queue, monitor, settings, CachePolicy()) { now }
             fun reply(json: String) = server.enqueue(MockResponse().setBody(json))
+            reply("""{"video_page":{}}""")
             reply("""{"content_url":"https://cdn.example/v.m3u8"}""")
             cold.playbackStream("v")
+            assertEquals("7", server.takeRequest().getHeader("fc_site_id"))
             assertEquals("7", server.takeRequest().getHeader("fc_site_id"))
             reply("""{"video_page":{"title":"video"}}""")
             repository.refreshVideo("v")
@@ -189,7 +191,7 @@ class LocalFirstTest {
             assertTrue(server.takeRequest().path!!.startsWith("/fc/articles/55/article_comments?"))
             repository.refreshVideo("v")
             repository.refreshArticle("post")
-            assertEquals(4, server.requestCount)
+            assertEquals(5, server.requestCount)
         }
     }
 

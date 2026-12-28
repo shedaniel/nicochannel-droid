@@ -164,9 +164,14 @@ internal fun VideoCard(video: VideoSummary, model: ChannelsViewModel, play: (Str
             minLines = if (large) 1 else 2, maxLines = if (large) Int.MAX_VALUE else 2,
             overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
         Row(Modifier.padding(start = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text((video.siteName ?: channelName).orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = if (large) Int.MAX_VALUE else 1,
-                overflow = TextOverflow.Ellipsis)
+            Column(Modifier.weight(1f)) {
+                Text((video.siteName ?: channelName).orEmpty(), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = if (large) Int.MAX_VALUE else 1,
+                    overflow = TextOverflow.Ellipsis)
+                video.formattedDate()?.let {
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
             IconButton(haptic { model.like(video) }) {
                 Icon(if (video.isLiked) ImageVector.vectorResource(R.drawable.ic_favorite) else ImageVector.vectorResource(R.drawable.ic_favoriteborder),
                     stringResource(if (video.isLiked) R.string.unlike else R.string.like), Modifier.size(20.dp),

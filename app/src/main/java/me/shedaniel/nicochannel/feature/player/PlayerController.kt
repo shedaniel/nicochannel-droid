@@ -12,15 +12,27 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import me.shedaniel.nicochannel.AppContainer
 import me.shedaniel.nicochannel.core.model.*
+import me.shedaniel.nicochannel.core.network.MemberLockedException
+
+enum class PlaybackBlockReason { MEMBER_LOCKED }
+
+internal fun PlaybackUi.failed(cause: Exception, message: String) = copy(
+    player = player.copy(isBuffering = false, isPlaying = false),
+    lockedVideo = (cause as? MemberLockedException)?.summary,
+    error = if (cause is MemberLockedException) null else message,
+)
 
 data class PlaybackUi(
+    val lockedVideo: VideoSummary? = null,
     val player: PlayerState = PlayerState(),
     val confirmation: Boolean = false,
     val error: String? = null,
     val speed: Float = 1f,
     val quality: VideoQuality = VideoQuality.AUTO,
     val audioOnly: Boolean = false,
-)
+) {
+    val blockReason get() = lockedVideo?.let { PlaybackBlockReason.MEMBER_LOCKED }
+}
 
 /** Lives with the service so notification actions and background playback share the same clock. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -63,7 +75,7 @@ class PlayerController(private val context: Context, private val container: AppC
     }
 
     fun open(next: PlayerLaunchRequest) {
-        if (request == next && ui.value.error == null) return
+        if (request == next && ui.value.error == null && ui.value.blockReason == null) return
         sessionJob?.cancel()
         load?.cancel()
         save()
@@ -102,6 +114,7 @@ class PlayerController(private val context: Context, private val container: AppC
     }
 
     private fun applyPolicy() {
+        if (ui.value.blockReason != null) return
         val next = request ?: return
         if (QualityCapPolicy.requiresConfirmation(network, settings, allowedOnce)) {
             if (!ui.value.confirmation) {
@@ -141,8 +154,9 @@ class PlayerController(private val context: Context, private val container: AppC
                     (!guarded || resumeAfterGuard)
             } catch (cancel: CancellationException) {
                 throw cancel
-            } catch (_: Exception) {
-                failed()
+            } catch (e: Exception) {
+                ensureActive()
+                failed(e)
             }
         }
     }
@@ -233,9 +247,9 @@ class PlayerController(private val context: Context, private val container: AppC
             player.playbackState == Player.STATE_ENDED) save()
     }
 
-    override fun onPlayerError(error: PlaybackException) = failed()
-    private fun failed() {
-        ui.update { it.copy(error = context.getString(R.string.player_playback_error)) }
+    override fun onPlayerError(error: PlaybackException) = failed(error)
+    private fun failed(error: Exception) {
+        ui.update { it.failed(error, context.getString(R.string.player_playback_error)) }
     }
 
     fun release() {

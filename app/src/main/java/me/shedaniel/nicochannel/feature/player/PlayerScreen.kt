@@ -1,6 +1,15 @@
 package me.shedaniel.nicochannel.feature.player
 
 import android.view.KeyEvent
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import coil3.compose.AsyncImage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import me.shedaniel.nicochannel.core.model.formattedDate
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
@@ -48,6 +57,8 @@ import me.shedaniel.nicochannel.feature.player.PlayerKeyHandler.Action
 @Composable
 fun PlayerScreen(
     request: PlayerLaunchRequest,
+    signedIn: Boolean,
+    onLogin: () -> Unit,
     modifier: Modifier = Modifier,
     onSettings: (() -> Unit)? = null,
     onBack: (() -> Unit)? = null,
@@ -79,6 +90,12 @@ fun PlayerScreen(
         return
     }
     val ui by ctrl.state.collectAsStateWithLifecycle()
+    val lockedVideo = ui.lockedVideo
+    if (lockedVideo != null && lockedVideo.contentCode == request.contentCode) {
+        MemberLockedScreen(lockedVideo, signedIn,
+            onLogin, onBack, { model.open(request, force = true) }, model::videoPageUrl, modifier)
+        return
+    }
     var full by rememberSaveable(request) { mutableStateOf(false) }
     val pip = helper.observe(ui.player.isPlaying, fullscreen = full && !minimized)
     val leave: (() -> Unit)? = when {
@@ -194,6 +211,69 @@ fun PlayerScreen(
     if (full || pip) SideEffect { typing = false }
 }
 
+@Composable
+internal fun MemberLockedScreen(
+    summary: VideoSummary,
+    signedIn: Boolean,
+    onLogin: () -> Unit,
+    onBack: (() -> Unit)?,
+    retry: () -> Unit,
+    pageUrl: suspend (VideoSummary) -> String,
+    modifier: Modifier,
+) {
+    val scope = rememberCoroutineScope()
+    val handler = LocalUriHandler.current
+    var opening by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    val browser: () -> Unit = {
+        if (!opening) {
+            opening = true
+            failed = false
+            scope.launch {
+                try {
+                    handler.openUri(pageUrl(summary))
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    failed = true
+                } finally {
+                    opening = false
+                }
+            }
+        }
+    }
+    Box(modifier.fillMaxSize().background(Color.Black)) {
+        AsyncImage(summary.thumbnailUrl, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+        Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = .48f)))
+        Column(Modifier.fillMaxSize().safeDrawingPadding().padding(8.dp)) {
+            if (onBack != null) FilledTonalIconButton(onBack) {
+                Icon(ImageVector.vectorResource(R.drawable.ic_arrowback), stringResource(R.string.back))
+            }
+            Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+                contentAlignment = Alignment.Center) {
+                Surface(shape = MaterialTheme.shapes.extraLarge, modifier = Modifier.widthIn(max = 420.dp)) {
+                    Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Icon(ImageVector.vectorResource(R.drawable.ic_lock), null, Modifier.size(36.dp),
+                            tint = MaterialTheme.colorScheme.primary)
+                        Text(stringResource(R.string.player_member_locked), Modifier.semantics { heading() },
+                            style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+                        Text(stringResource(R.string.player_membership_required), textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Button(if (signedIn) browser else onLogin, Modifier.fillMaxWidth(), enabled = !signedIn || !opening) {
+                            Text(stringResource(if (signedIn) R.string.open_browser else R.string.login))
+                        }
+                        OutlinedButton(if (signedIn) retry else browser, Modifier.fillMaxWidth(), enabled = signedIn || !opening) {
+                            Text(stringResource(if (signedIn) R.string.player_retry else R.string.open_browser))
+                        }
+                        if (failed) Text(stringResource(R.string.action_failed), color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+        }
+    }
+}
+
 private fun VideoSize.aspect() =
     if (width > 0 && height > 0) width * pixelWidthHeightRatio / height else 16f / 9f
 
@@ -201,6 +281,9 @@ private fun VideoSize.aspect() =
 private fun VideoInfo(detail: VideoDetail?, channelRow: (@Composable (VideoSummary) -> Unit)?) {
     if (detail == null) return
     Text(detail.summary.title, style = MaterialTheme.typography.titleLarge)
+    detail.summary.formattedDate()?.let {
+        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
     if (channelRow != null) channelRow(detail.summary)
     else detail.summary.siteName?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
     if (detail.description.isBlank()) return

@@ -13,6 +13,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.util.Collections
 
+class MemberLockedException(val summary: VideoSummary) : IOException("Membership required")
+
 private const val GROUP = "fanclub_groups/1"
 internal const val ORIGIN = "https://nicochannel.jp"
 internal fun JsonObject.body() = toString().toRequestBody("application/json".toMediaType())
@@ -167,10 +169,39 @@ class DefaultNicoChannelApiClient(
     }
 
     override suspend fun playbackStream(contentCode: String): PlaybackStream {
+        // Detail loading in the UI races playback, and Room may already have a fresh copy.
+        val detail = videos[contentCode] ?: video(contentCode)
+        if (detail.requiresMembership) {
+            if (auth?.accessToken() == null) throw MemberLockedException(detail.summary)
+            val siteId = detail.summary.siteId
+            // page_base_info omits membership. Query the signed-in directory on each retry.
+            val name = detail.summary.siteName ?: channel(siteId).summary.name
+            val query = base.toHttpUrl().newBuilder().addQueryParameter("keyword", name).build().encodedQuery
+            val entry = api("$GROUP/all_fanclub_sites?$query&page=1&per_page=20", CHANNEL)
+                .rows("nfc_fanclub_sites").find { it.num("id") == siteId }
+            if (entry != null && "fanclub_membership" in entry && !entry.channelSummary().isMember)
+                throw MemberLockedException(detail.summary)
+        }
+        return try {
+            requestStream(contentCode, detail.videoVendorId)
+        } catch (e: ApiException) {
+            if (detail.requiresMembership && e.status == 403) throw MemberLockedException(detail.summary)
+            throw e
+        }
+    }
+
+    internal suspend fun videoPageUrl(siteId: Long, code: String): String {
+        val domain = api("content_providers/channels", CHANNEL).rows("content_providers")
+            .find { it.obj("fanclub_site").num("id") == siteId }?.str("domain")?.toHttpUrlOrNull()
+        require(domain != null && domain.scheme == "https" && domain.host == "nicochannel.jp")
+        return domain.newBuilder().addPathSegment("video").addPathSegment(code).build().toString()
+    }
+
+    private suspend fun requestStream(contentCode: String, vendor: Int): PlaybackStream {
         val path = "video_pages/$contentCode"
         val id = site(contentCode)
         val cookies = mutableListOf<String>()
-        val domand = if (videos[contentCode]?.videoVendorId == 1) null else try {
+        val domand = if (vendor == 1) null else try {
             api("$path/domand_content_access", PLAYBACK_SESSION, id, cookies = cookies).str("content_url")
         } catch (e: ApiException) {
             if (e.status !in setOf(400, 404, 405, 422)) throw e

@@ -26,6 +26,8 @@ class DefaultPlaybackRepository(
         return stream
     }
 
+    override suspend fun videoPageUrl(siteId: Long, code: String) = api.videoPageUrl(siteId, code)
+
     override fun comments(
         contentCode: String, fromMs: Long, toMs: Long, livePosition: (() -> Long)?,
     ) = observeComments(repository, contentCode, fromMs, toMs, livePosition) {

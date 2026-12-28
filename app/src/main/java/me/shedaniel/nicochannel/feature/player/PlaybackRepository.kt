@@ -15,6 +15,7 @@ data class PlayerState(
 )
 
 interface PlaybackRepository {
+    suspend fun videoPageUrl(siteId: Long, code: String): String
     suspend fun stream(contentCode: String): PlaybackStream
     fun comments(contentCode: String, fromMs: Long, toMs: Long, livePosition: (() -> Long)? = null): Flow<List<DanmakuComment>>
     suspend fun postComment(contentCode: String, comment: DanmakuComment)

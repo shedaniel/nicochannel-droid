@@ -13,6 +13,7 @@ import me.shedaniel.nicochannel.NicoChannelApplication
 import me.shedaniel.nicochannel.core.data.NicoChannelRepository
 import me.shedaniel.nicochannel.core.data.LocalFirstNicoChannelRepository
 import me.shedaniel.nicochannel.core.model.VideoDetail
+import me.shedaniel.nicochannel.core.model.VideoSummary
 
 class PlayerViewModel(application: Application) : AndroidViewModel(application), ServiceConnection {
     private val app = application as NicoChannelApplication
@@ -105,6 +106,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
             }
         }
     }
+
+    suspend fun videoPageUrl(summary: VideoSummary): String =
+        requireNotNull(container.playback).videoPageUrl(summary.siteId, summary.contentCode)
 
     fun send(body: String) {
         val code = request?.contentCode ?: return

@@ -7,6 +7,9 @@ import me.shedaniel.nicochannel.core.model.TelemetryCategory.*
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.mockwebserver.*
+import me.shedaniel.nicochannel.feature.player.PlaybackUi
+import me.shedaniel.nicochannel.feature.player.PlaybackBlockReason
+import me.shedaniel.nicochannel.feature.player.failed
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.rules.TemporaryFolder
@@ -32,17 +35,73 @@ class NetworkTest {
     private fun next() = requireNotNull(server.takeRequest(3, TimeUnit.SECONDS))
 
     @Test fun playbackCookiesStayWithTheirSessionAndPreserveEqualsSigns() = runBlocking {
+        reply(""""video_page":{}""")
         server.enqueue(MockResponse().addHeader("Set-Cookie", "auth=abc==; Path=/; Secure; HttpOnly")
             .addHeader("Set-Cookie", "edge=node; SameSite=None")
             .setBody("""{"content_url":"https://cdn.example/live.m3u8"}"""))
         assertEquals(mapOf("Origin" to ORIGIN, "Referer" to "$ORIGIN/", "Cookie" to "auth=abc==; edge=node"),
             api.playbackStream("live").headers)
+        reply(""""video_page":{}""")
         server.enqueue(MockResponse().setResponseCode(404))
         server.enqueue(MockResponse().addHeader("Set-Cookie", "cloud=xyz; Max-Age=20")
             .setBody("""{"session_id":"abc"}"""))
         assertEquals("cloud=xyz", api.playbackStream("vod").headers["Cookie"])
+        reply(""""video_page":{}""")
         reply(""""content_url":"https://cdn.example/public.m3u8" """)
         assertNull(api.playbackStream("public").headers["Cookie"])
+    }
+
+    @Test fun memberLockPrecedesDomandForGuestsAndSignedInNonMembers() = runBlocking {
+        for (signedIn in listOf(false, true)) {
+            val session = DefaultAuthSessionManager(InMemoryAuthTokenStore(), oauth)
+            if (signedIn) session.signIn(AuthTokens("user", null, null))
+            val playback = DefaultNicoChannelApiClient(client, session, root + "fc")
+            reply(""""video_page":{"fanclub_site":{"id":748,"fanclub_site_name":"CC.STATION"},
+                "display_date":"2026-12-28 09:00:00","video_delivery_target":{"id":3},
+                "video_custom_targets":[{"fanclub_billing_plan":null,"video_custom_delivery_target":{"id":2}}],
+                "start_with_free_part_flg":false,"video_free_periods":[]}""")
+            if (signedIn) reply(""""nfc_fanclub_sites":{"list":[{"id":748,"fanclub_membership":null}]}""")
+            val error = try {
+                playback.playbackStream("locked")
+                error("Expected a lock")
+            } catch (e: MemberLockedException) { e }
+            val state = PlaybackUi().failed(error, "network")
+            assertEquals(PlaybackBlockReason.MEMBER_LOCKED, state.blockReason)
+            assertEquals("2026/12/28", state.lockedVideo?.formattedDate())
+            assertFalse(state.confirmation)
+            assertNull(state.error)
+            assertEquals("/fc/video_pages/locked", next().path)
+            if (signedIn) assertEquals("Bearer user", next().getHeader("Authorization"))
+        }
+    }
+
+    @Test fun membershipRetryAndForbiddenStream() = runBlocking {
+        val session = DefaultAuthSessionManager(InMemoryAuthTokenStore(), oauth)
+        session.signIn(AuthTokens("user", null, null))
+        val playback = DefaultNicoChannelApiClient(client, session, root + "fc")
+        reply(""""video_page":{"fanclub_site":{"id":748,"fanclub_site_name":"Channel"},"video_delivery_target":{"id":1}}""")
+        repeat(2) { attempt ->
+            reply(""""nfc_fanclub_sites":{"list":[{"id":748,"fanclub_membership":{}}]}""")
+            if (attempt == 0) {
+                server.enqueue(MockResponse().setResponseCode(403))
+                assertTrue(runCatching { playback.playbackStream("video") }.exceptionOrNull() is MemberLockedException)
+            } else {
+                reply(""""content_url":"https://cdn.example/member.m3u8" """)
+                assertEquals("https://cdn.example/member.m3u8", playback.playbackStream("video").hlsUrl)
+            }
+        }
+        val state = PlaybackUi().failed(ApiException(500), "network")
+        assertNull(state.blockReason)
+        assertEquals("network", state.error)
+        reply(""""content_providers":[{"domain":"https://nicochannel.jp/ccstation","fanclub_site":{"id":748}}]""")
+        assertEquals("https://nicochannel.jp/ccstation/video/video", playback.videoPageUrl(748, "video"))
+    }
+
+    @Test fun customTargetCanAllowViewersWithoutAPlan() = runBlocking {
+        reply(""""video_page":{"video_delivery_target":{"id":3},"video_custom_targets":[
+            {"fanclub_billing_plan":null,"video_custom_delivery_target":{"id":1}}]}""")
+        reply(""""content_url":"https://cdn.example/free.m3u8" """)
+        assertEquals("https://cdn.example/free.m3u8", api.playbackStream("free").hlsUrl)
     }
 
     @Test fun membershipTargets() = runBlocking {
@@ -92,7 +151,7 @@ class NetworkTest {
         server.enqueue(MockResponse().setResponseCode(400))
         reply(""""nfc_contents_list":{"list":[{"content_code":"sm1","fanclub_site":{"id":748},"active_video_filename":{"length":2425}}]}""")
         reply(""""nfc_contents_list":{"list":[]}""")
-        reply(""""video_page":{"content_code":"sm1","video_vendor_id":2,"video_media_type":{"status":"movie"},"video_delivery_target":{"id":3},"video":{"video_output_resolution":{"display_name":"1080p"}}}""")
+        reply(""""video_page":{"content_code":"sm1","video_vendor_id":2,"video_media_type":{"status":"movie"},"video_delivery_target":{"id":3},"start_with_free_part_flg":true,"video":{"video_output_resolution":{"display_name":"1080p"}}}""")
         reply(""""content_url":"https://cdn.example/test.m3u8?Expires=123&Signature=abc%2Fdef" """)
         assertEquals(2425L, api.videos(null, 1).single().durationSeconds)
         assertTrue(next().path!!.endsWith("content_type=video"))
@@ -102,6 +161,7 @@ class NetworkTest {
         assertEquals("748", next().getHeader("fc_site_id"))
         assertTrue(detail.summary.isMemberOnly)
         assertEquals("1080p", detail.resolution)
+        assertNull(detail.summary.copy(displayDate = "bad").formattedDate())
         val stream = api.playbackStream("sm1")
         assertEquals("https://cdn.example/test.m3u8?Expires=123&Signature=abc%2Fdef", stream.hlsUrl)
         assertEquals(123000L, stream.expiresAtEpochMs)

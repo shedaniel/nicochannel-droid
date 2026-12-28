@@ -176,8 +176,8 @@ private fun AppShell(
             var alerts by rememberSaveable { mutableStateOf(false) }
             val back: () -> Unit = {
                 when {
-                    expanded -> video = null
                     login -> login = false
+                    expanded -> video = null
                     alerts -> alerts = false
                     article != null -> article = null
                     channel != null -> channel = null
@@ -231,8 +231,8 @@ private fun AppShell(
                     }
                 }
                 when {
-                    expanded -> Unit
                     login -> loginContent(back)
+                    expanded -> Unit
                     else -> Row(Modifier.safeDrawingPadding()) {
                         Scaffold(Modifier.weight(1f), contentWindowInsets = WindowInsets(0),
                             snackbarHost = { SnackbarHost(snackbar) },
@@ -327,11 +327,12 @@ private fun AppShell(
                         }
                     }
                 }
-                video?.let { code ->
+                if (!login) video?.let { code ->
                     val settings: () -> Unit = { video = null; select(3) }
                     if (playerContent != null) playerContent(code, back, settings)
                     else PlayerScreen(
                         request = PlayerLaunchRequest(code), onSettings = settings, onBack = { video = null },
+                        signedIn = signedIn, onLogin = { login = true },
                         minimized = minimized, onMinimized = { minimized = it },
                         channelRow = { summary ->
                             PlayerChannelRow(summary, channels) {

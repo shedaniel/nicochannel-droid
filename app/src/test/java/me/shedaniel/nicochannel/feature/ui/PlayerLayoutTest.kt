@@ -2,6 +2,11 @@ package me.shedaniel.nicochannel.feature.ui
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
+import me.shedaniel.nicochannel.feature.player.MemberLockedScreen
+import org.junit.Assert.assertEquals
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -29,6 +34,41 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class PlayerLayoutTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun lockedPlayerActionsScrollWhileBackStaysVisibleAtDoubleFontScale() {
+        val signedIn = mutableStateOf(false)
+        val video = FakeRepo().videoRows.value.single().copy(isMemberOnly = true)
+        val actions = mutableListOf<String>()
+        val handler = object : UriHandler {
+            override fun openUri(uri: String) { actions.add(uri) }
+        }
+        lateinit var login: String
+        lateinit var browser: String
+        lateinit var retry: String
+        lateinit var back: String
+        compose.setContent {
+            login = stringResource(R.string.login)
+            browser = stringResource(R.string.open_browser)
+            retry = stringResource(R.string.player_retry)
+            back = stringResource(R.string.back)
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f),
+                LocalUriHandler provides handler) {
+                MemberLockedScreen(video, signedIn.value, { signedIn.value = true }, { actions.add("back") },
+                    { actions.add("retry") }, { "https://nicochannel.jp/studio/video/${it.contentCode}" },
+                    Modifier.size(320.dp, 360.dp))
+            }
+        }
+        compose.onNodeWithText(retry).assertDoesNotExist()
+        compose.onNodeWithText(browser).performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription(back).assertIsDisplayed()
+        compose.onNodeWithText(login).performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithText(login).assertDoesNotExist()
+        compose.onNodeWithText(browser).performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithText(retry).performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription(back).assertIsDisplayed().performClick()
+        val url = "https://nicochannel.jp/studio/video/vod"
+        compose.runOnIdle { assertEquals(listOf(url, url, "retry", "back"), actions) }
+    }
 
     @Test fun controlsAndPanelRespectCutoutsWithoutShrinkingVideo() {
         compose.setContent {

@@ -74,11 +74,16 @@ internal fun JsonObject.videoSummary(defaultSite: Long, live: Boolean = false, c
 internal fun JsonObject.videoDetail(siteId: Long, code: String): VideoDetail {
     val settings = obj("video_comment_setting")
     val summary = videoSummary(siteId, code = code)
+    val defaultTarget = rows("video_custom_targets").firstOrNull {
+        it["fanclub_billing_plan"] is kotlinx.serialization.json.JsonNull
+    }?.obj("video_custom_delivery_target")?.num("id")
     return VideoDetail(
         summary, str("description").orEmpty(), settings.str("comment_group_id"), settings.flag("allow_comment_flg"),
         num("video_vendor_id")?.toInt() ?: 2, obj("comment_server_destination").flag("send_flag"),
         str("live_scheduled_start_at"), str("live_started_at"), str("live_finished_at"),
         obj("video").obj("video_output_resolution").str("display_name"), summary.type == ContentType.AUDIO,
+        requiresMembership = summary.isMemberOnly && !summary.hasFreePreview &&
+            (obj("video_delivery_target").num("id") != 3L || defaultTarget != 1L),
     )
 }
 

@@ -125,4 +125,7 @@
     <string name="clear_query">検索ワードを消去</string>
     <string name="seek_comment">%1$s から再生</string>
     <string name="empty_range">この時間帯のコメントはありません</string>
+    <string name="player_member_locked">会員限定コンテンツ</string>
+    <string name="player_membership_required">この動画を視聴するには、対象の会員プランへの入会が必要です。</string>
+    <string name="open_browser">ブラウザで開く</string>
 </resources>
