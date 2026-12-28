@@ -1,0 +1,241 @@
+package me.shedaniel.nicochannel.core.data
+
+import androidx.room.withTransaction
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import me.shedaniel.nicochannel.core.model.*
+import me.shedaniel.nicochannel.core.model.MutationType.*
+import me.shedaniel.nicochannel.core.network.NetworkMonitor
+import me.shedaniel.nicochannel.core.network.NicoChannelApiClient
+import me.shedaniel.nicochannel.feature.player.DanmakuComment
+import java.io.IOException
+import java.util.UUID
+
+class CachePolicy(
+    val portalMs: Long = 300_000,
+    val channelMs: Long = 300_000,
+    val detailMs: Long = 600_000,
+) {
+    fun fresh(last: Long?, now: Long, ttl: Long) = last != null && now - last in 0 until ttl
+
+    fun canPrefetch(connection: ConnectionState, settings: AppSettings) = when (connection) {
+        ConnectionState.WIFI -> true
+        ConnectionState.CELLULAR -> settings.prefetchThumbnailsOnCellular
+        ConnectionState.ROAMING -> settings.allowPlaybackOnRoaming && settings.prefetchThumbnailsOnCellular
+        ConnectionState.OFFLINE -> false
+    }
+}
+
+private class Overrides(rows: List<LocalState>) {
+    private val values = rows.associate { (it.type to it.targetId) to it.value }
+    fun channel(s: ChannelSummary) = s.copy(
+        isFollowing = values[FOLLOW_CHANNEL to s.id.toString()]?.let { it != 0L } ?: s.isFollowing)
+    fun video(s: VideoSummary) = s.copy(
+        isLiked = values[LIKE_VIDEO to s.contentCode]?.let { it != 0L } ?: s.isLiked,
+        resumePositionMs = values[WATCH_PROGRESS to s.contentCode] ?: s.resumePositionMs)
+    fun article(s: ArticleSummary) = s.copy(
+        isBookmarked = values[BOOKMARK_ARTICLE to s.articleCode]?.let { it != 0L } ?: s.isBookmarked)
+    fun apply(results: SearchResults) = SearchResults(
+        results.channels.map(::channel), results.videos.map(::video), results.articles.map(::article))
+}
+
+class LocalFirstNicoChannelRepository internal constructor(
+    private val cache: CacheDao,
+    private val transaction: TransactionRunner,
+    private val api: NicoChannelApiClient,
+    private val queue: RoomMutationQueue,
+    private val network: NetworkMonitor,
+    private val settings: SettingsRepository,
+    private val policy: CachePolicy,
+    private val clock: () -> Long,
+) : NicoChannelRepository {
+    constructor(
+        database: NicoChannelDatabase, api: NicoChannelApiClient, queue: RoomMutationQueue,
+        network: NetworkMonitor, settings: SettingsRepository,
+        policy: CachePolicy = CachePolicy(), clock: () -> Long = System::currentTimeMillis,
+    ) : this(database.cache(), TransactionRunner { database.withTransaction(it) },
+        api, queue, network, settings, policy, clock)
+
+    private val states = queue.dao.states().map(::Overrides)
+    private val online get() = network.connectionState.value != ConnectionState.OFFLINE
+    private val locks = Array(32) { Mutex() }
+
+    override fun banners() = cache.banners().map { it.map { row -> row.decode<PortalBanner>() } }
+    override fun headlines() = cache.headlines().map { it.map { row -> row.decode<PortalHeadline>() } }
+    override fun channels() = combine(cache.channels(), states) { rows, local ->
+        rows.map { local.channel(it.decode()) }
+    }
+    override fun channel(siteId: Long) = combine(cache.channel(siteId), states) { row, local ->
+        row?.detail?.decode<ChannelDetail>()?.copy(summary = local.channel(row.summary.decode()))
+    }
+    override fun videos(siteId: Long?) = combine(cache.videos(siteId), states) { rows, local ->
+        rows.map { local.video(it.decode()) }
+    }
+    override fun video(contentCode: String) = combine(cache.video(contentCode), states) { row, local ->
+        row?.detail?.decode<VideoDetail>()?.copy(summary = local.video(row.summary.decode()))
+    }
+    override fun articles(siteId: Long?) = combine(cache.articles(siteId), states) { rows, local ->
+        rows.map { local.article(it.decode()) }
+    }
+    override fun article(articleCode: String) = combine(cache.article(articleCode), states) { row, local ->
+        row?.detail?.decode<ArticleDetail>()?.copy(summary = local.article(row.summary.decode()))
+    }
+    override fun articleComments(articleCode: String) = cache.comments(articleCode).map { rows ->
+        rows.map { it.data.decode<ArticleComment>().copy(isPending = it.isPending) }
+    }
+    fun videoComments(contentCode: String, fromMs: Long, toMs: Long) =
+        cache.danmaku(contentCode, fromMs, toMs).map { rows ->
+            rows.map { it.data.decode<DanmakuComment>().copy(isPending = it.isPending) }
+        }
+    override fun notifications() = cache.notifications().map { it.map { row -> row.decode<NotificationItem>() } }
+    override fun profile() = cache.profile().map { it?.decode<UserProfile>() }
+
+    suspend fun searchLocal(query: String): SearchResults {
+        val pattern = "%" + query.trim().replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+        return states.first().apply(SearchResults(
+            cache.findChannels(pattern).map { it.decode() },
+            cache.findVideos(pattern).map { it.decode() },
+            cache.findArticles(pattern).map { it.decode() },
+        ))
+    }
+
+    override suspend fun search(query: String, page: Int): SearchResults {
+        val local = searchLocal(query)
+        if (!online || query.isBlank()) return local
+        val started = clock()
+        val remote = try {
+            api.search(query, page)
+        } catch (_: IOException) {
+            return local
+        }
+        transaction.run { save(remote, started) }
+        return states.first().apply(remote)
+    }
+
+    private suspend fun save(results: SearchResults, started: Long) {
+        val (channels, videos, articles) = results
+        cache.saveChannels(channels.map { ChannelEntity(it.id, "${it.name} ${it.description}", it.json()) })
+        cache.saveVideos(videos.map { VideoEntity(it.contentCode, it.siteId, it.title, it.json()) })
+        cache.saveArticles(articles.map { ArticleEntity(it.articleCode, it.siteId, "${it.title} ${it.excerpt.orEmpty()}", it.json()) })
+        // Retire only fields acknowledged before the request started. Pending writes always win.
+        queue.dao.retire(FOLLOW_CHANNEL, channels.map { it.id.toString() }, started)
+        val codes = videos.map { it.contentCode }
+        queue.dao.retire(LIKE_VIDEO, codes, started)
+        queue.dao.retire(WATCH_PROGRESS, codes, started)
+        queue.dao.retire(BOOKMARK_ARTICLE, articles.map { it.articleCode }, started)
+    }
+
+    private suspend fun <T> refresh(
+        key: String, ttl: Long, force: Boolean, fetch: suspend () -> T, persist: suspend (T, Long) -> Unit,
+    ) = locks[key.hashCode().mod(locks.size)].withLock {
+        if (!online) return@withLock
+        val started = clock()
+        if (!force && policy.fresh(cache.fetchedAt(key), started, ttl)) return@withLock
+        val data = fetch()
+        transaction.run {
+            persist(data, started)
+            cache.stamp(SyncMetadataEntity(key, clock()))
+        }
+    }
+
+    suspend fun prefetchPortal() {
+        if (policy.canPrefetch(network.connectionState.value, settings.settings.first())) refreshPortal()
+    }
+
+    override suspend fun refreshPortal() = refreshPortal(false)
+    suspend fun refreshPortal(force: Boolean) {
+        refresh("banners", policy.portalMs, force, api::banners) { rows, _ ->
+            cache.clearBanners()
+            cache.insertBanners(rows.map { PortalBannerEntity(it.id, it.json()) })
+        }
+        refresh("headlines", policy.portalMs, force, api::headlines) { rows, _ ->
+            cache.clearHeadlines()
+            cache.insertHeadlines(rows.map { PortalHeadlineEntity(it.id, it.json()) })
+        }
+        refresh("portal", policy.portalMs, force, {
+            SearchResults(api.channels(1), api.videos(null, 1), api.articles(null, 1))
+        }, ::save)
+    }
+
+    override suspend fun refreshChannel(siteId: Long) = refreshChannel(siteId, false)
+    suspend fun refreshChannel(siteId: Long, force: Boolean) {
+        refresh("channel/$siteId", policy.channelMs, force, { api.channel(siteId) }) { row, start ->
+            save(SearchResults(listOf(row.summary), emptyList(), emptyList()), start)
+            cache.saveChannel(ChannelDetailEntity(siteId, row.json()))
+        }
+        refresh("feed/$siteId", policy.channelMs, force, {
+            SearchResults(emptyList(), api.videos(siteId, 1), api.articles(siteId, 1))
+        }, ::save)
+    }
+
+    override suspend fun refreshVideo(contentCode: String) = refreshVideo(contentCode, false)
+    suspend fun refreshVideo(contentCode: String, force: Boolean) =
+        refresh("video/$contentCode", policy.detailMs, force, { api.video(contentCode) }) { row, start ->
+            save(SearchResults(emptyList(), listOf(row.summary), emptyList()), start)
+            cache.saveVideo(VideoDetailEntity(contentCode, row.json()))
+        }
+
+    override suspend fun refreshArticle(articleCode: String) = refreshArticle(articleCode, false)
+    suspend fun refreshArticle(articleCode: String, force: Boolean) {
+        refresh("article/$articleCode", policy.detailMs, force, { api.article(articleCode) }) { row, start ->
+            save(SearchResults(emptyList(), emptyList(), listOf(row.summary)), start)
+            cache.saveArticle(ArticleDetailEntity(articleCode, row.json()))
+        }
+        refresh("comments/$articleCode", policy.detailMs, force, { api.articleComments(articleCode, 1) }) { rows, _ ->
+            cache.addComments(rows.map { ArticleCommentEntity(articleCode, it.id, it.json(), false) })
+        }
+    }
+
+    suspend fun refreshVideoComments(code: String, fromMs: Long, toMs: Long, force: Boolean = false) =
+        refresh("danmaku/$code/$fromMs/$toMs", policy.detailMs, force,
+            { api.videoComments(code, fromMs, toMs) }) { rows, _ ->
+            cache.addDanmaku(rows.map { DanmakuCommentEntity(code, it.id, it.playbackTimeMs, it.json(), false) })
+        }
+
+    suspend fun refreshNotifications(force: Boolean = false) =
+        refresh("notifications", policy.portalMs, force, { api.notifications(1) }) { rows, _ ->
+            cache.clearNotifications()
+            cache.insertNotifications(rows.map { NotificationEntity(it.id, it.json()) })
+        }
+
+    suspend fun refreshProfile(force: Boolean = false) =
+        refresh("profile", policy.portalMs, force, api::profile) { row, _ ->
+            cache.saveProfile(UserProfileEntity(row.json()))
+        }
+
+    private suspend fun write(type: MutationType, target: String, payload: String, key: String = UUID.randomUUID().toString()) =
+        queue.enqueue(PendingMutation(key, key, type, target, payload, clock()))
+
+    override suspend fun setFollowing(siteId: Long, following: Boolean) =
+        write(FOLLOW_CHANNEL, siteId.toString(), mapOf("following" to following).json())
+    override suspend fun setLiked(contentCode: String, liked: Boolean) =
+        write(LIKE_VIDEO, contentCode, mapOf("liked" to liked).json())
+    override suspend fun setBookmarked(articleCode: String, bookmarked: Boolean) =
+        write(BOOKMARK_ARTICLE, articleCode, mapOf("bookmarked" to bookmarked).json())
+    suspend fun saveWatchProgress(contentCode: String, positionMs: Long) =
+        write(WATCH_PROGRESS, contentCode, mapOf("positionMs" to positionMs).json())
+    override suspend fun postArticleComment(articleCode: String, body: String) =
+        write(POST_ARTICLE_COMMENT, articleCode, ArticlePayload(body).json())
+    suspend fun postVideoComment(contentCode: String, comment: DanmakuComment) =
+        write(POST_VIDEO_COMMENT, contentCode, comment.json(), comment.id.ifBlank { UUID.randomUUID().toString() })
+
+    suspend fun clearCache() = transaction.run {
+        with(cache) {
+            clearBanners()
+            clearHeadlines()
+            clearChannels()
+            clearChannelDetails()
+            clearVideos()
+            clearVideoDetails()
+            clearArticles()
+            clearArticleDetails()
+            clearComments()
+            clearDanmaku()
+            clearProfile()
+            clearNotifications()
+            clearMetadata()
+        }
+        queue.dao.clearSynced()
+    }
+}

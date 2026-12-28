@@ -40,7 +40,9 @@ interface SettingsRepository {
 interface MutationQueue {
     val pendingCount: Flow<Int>
     suspend fun enqueue(mutation: PendingMutation)
+    suspend fun isPending(id: String): Boolean = true
     suspend fun due(nowEpochMs: Long, limit: Int): List<PendingMutation>
     suspend fun remove(id: String)
+    suspend fun reject(id: String) = remove(id)
     suspend fun reschedule(id: String, nextAttemptAtEpochMs: Long, error: String?)
 }
