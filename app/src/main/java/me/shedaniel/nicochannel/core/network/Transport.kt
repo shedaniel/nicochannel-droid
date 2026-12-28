@@ -101,7 +101,7 @@ class ApiException(val status: Int, val errorCode: String? = null) : IOException
 
 internal fun Request.Builder.category(value: TelemetryCategory) = tag(TelemetryCategory::class.java, value)
 
-internal suspend fun OkHttpClient.json(request: Request): JsonObject = suspendCancellableCoroutine { pending ->
+internal suspend fun OkHttpClient.json(request: Request, cookies: MutableList<String>? = null): JsonObject = suspendCancellableCoroutine { pending ->
     val call = newCall(request)
     pending.invokeOnCancellation { call.cancel() }
     call.enqueue(object : Callback {
@@ -113,6 +113,10 @@ internal suspend fun OkHttpClient.json(request: Request): JsonObject = suspendCa
                     if (!it.isSuccessful) {
                         val error = runCatching { Json.parseToJsonElement(text).jsonObject.str("error") }.getOrNull()
                         throw ApiException(it.code, error)
+                    }
+                    it.headers("Set-Cookie").forEach { header ->
+                        val pair = header.substringBefore(';').trim()
+                        if (pair.indexOf('=') > 0) cookies?.add(pair)
                     }
                     val root = if (text.isBlank()) JsonObject(emptyMap()) else Json.parseToJsonElement(text).jsonObject
                     root["data"] as? JsonObject ?: root

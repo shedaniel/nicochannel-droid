@@ -31,6 +31,41 @@ class NetworkTest {
     private fun reply(fields: String) = server.enqueue(MockResponse().setBody("""{"data":{$fields}}"""))
     private fun next() = requireNotNull(server.takeRequest(3, TimeUnit.SECONDS))
 
+    @Test fun playbackCookiesStayWithTheirSessionAndPreserveEqualsSigns() = runBlocking {
+        server.enqueue(MockResponse().addHeader("Set-Cookie", "auth=abc==; Path=/; Secure; HttpOnly")
+            .addHeader("Set-Cookie", "edge=node; SameSite=None")
+            .setBody("""{"content_url":"https://cdn.example/live.m3u8"}"""))
+        assertEquals(mapOf("Origin" to ORIGIN, "Referer" to "$ORIGIN/", "Cookie" to "auth=abc==; edge=node"),
+            api.playbackStream("live").headers)
+        server.enqueue(MockResponse().setResponseCode(404))
+        server.enqueue(MockResponse().addHeader("Set-Cookie", "cloud=xyz; Max-Age=20")
+            .setBody("""{"session_id":"abc"}"""))
+        assertEquals("cloud=xyz", api.playbackStream("vod").headers["Cookie"])
+        reply(""""content_url":"https://cdn.example/public.m3u8" """)
+        assertNull(api.playbackStream("public").headers["Cookie"])
+    }
+
+    @Test fun membershipTargets() = runBlocking {
+        for ((target, restricted) in listOf(1 to true, 2 to false, 3 to true)) {
+            reply(""""video_page":{"video_delivery_target":{"id":$target}}""")
+            assertEquals(restricted, api.video("v$target").summary.isMemberOnly)
+        }
+    }
+
+    @Test fun corruptStoreCanBeClearedAndSignedInAgain() = runBlocking {
+        var cleared = false
+        val store = object : AuthTokenStore by InMemoryAuthTokenStore() {
+            override suspend fun read(): AuthTokens? = error("corrupt")
+            override suspend fun clear() { cleared = true }
+        }
+        val session = DefaultAuthSessionManager(store, oauth)
+        assertNull(session.accessToken())
+        assertTrue(cleared)
+        assertFalse(session.isSignedIn.value)
+        session.signIn(AuthTokens("new", null, null))
+        assertEquals("new", session.accessToken())
+    }
+
     @Test fun portalAndChannel() = runBlocking {
         reply(""""portal_banners":[{"id":2,"image_url":"image","link_url":"link","title":"banner"}]""")
         reply(""""portal_headlines":[{"id":1,"title":"headline"}]""")

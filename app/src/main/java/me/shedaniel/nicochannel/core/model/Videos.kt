@@ -26,6 +26,7 @@ data class VideoSummary(
     val resumePositionMs: Long,
     val isLiked: Boolean,
     val tags: List<String>,
+    val likeStateKnown: Boolean = true,
 )
 
 @Serializable

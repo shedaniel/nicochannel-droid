@@ -4,6 +4,11 @@ import kotlinx.coroutines.flow.StateFlow
 import me.shedaniel.nicochannel.core.model.*
 import me.shedaniel.nicochannel.feature.player.DanmakuComment
 
+internal interface ContentRoutes {
+    suspend fun videoSite(code: String): Long?
+    suspend fun articleSummary(code: String): ArticleSummary?
+}
+
 interface NicoChannelApiClient {
     suspend fun banners(): List<PortalBanner>
     suspend fun headlines(): List<PortalHeadline>

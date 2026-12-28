@@ -1,11 +1,14 @@
 package me.shedaniel.nicochannel.core.data
 
 import androidx.room.withTransaction
+import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import me.shedaniel.nicochannel.core.model.*
 import me.shedaniel.nicochannel.core.model.MutationType.*
+import me.shedaniel.nicochannel.core.network.ContentRoutes
+import me.shedaniel.nicochannel.core.network.DefaultNicoChannelApiClient
 import me.shedaniel.nicochannel.core.network.NetworkMonitor
 import me.shedaniel.nicochannel.core.network.NicoChannelApiClient
 import me.shedaniel.nicochannel.feature.player.DanmakuComment
@@ -57,6 +60,15 @@ class LocalFirstNicoChannelRepository internal constructor(
     ) : this(database.cache(), TransactionRunner { database.withTransaction(it) },
         api, queue, network, settings, policy, clock)
 
+    init {
+        // The player can request a session before the detail refresh completes.
+        (api as? DefaultNicoChannelApiClient)?.routes = object : ContentRoutes {
+            override suspend fun videoSite(code: String) = cache.videoSite(code)
+            override suspend fun articleSummary(code: String) = cache.articleData(code)?.decode<ArticleSummary>()
+        }
+    }
+
+    internal val accountGeneration get() = queue.generation
     private val states = queue.dao.states().map(::Overrides)
     private val online get() = network.connectionState.value != ConnectionState.OFFLINE
     private val locks = Array(32) { Mutex() }
@@ -104,26 +116,41 @@ class LocalFirstNicoChannelRepository internal constructor(
         val local = searchLocal(query)
         if (!online || query.isBlank()) return local
         val started = clock()
+        val account = queue.generation
         val remote = try {
             api.search(query, page)
         } catch (_: IOException) {
             return local
         }
-        transaction.run { save(remote, started) }
-        return states.first().apply(remote)
+        var merged = remote
+        transaction.run { if (!queue.changingAccount && account == queue.generation) merged = save(remote, started) }
+        if (queue.changingAccount || account != queue.generation) return searchLocal(query)
+        return states.first().apply(merged)
     }
 
-    private suspend fun save(results: SearchResults, started: Long) {
-        val (channels, videos, articles) = results
+    private suspend fun save(results: SearchResults, started: Long): SearchResults {
+        val channels = results.channels
+        // Preserve cached preferences when the server omits a field or returns null.
+        val unknownLikes = results.videos.filterNot { it.likeStateKnown }.map { it.contentCode }
+        val unknownBookmarks = results.articles.filterNot { it.bookmarkStateKnown }.map { it.articleCode }
+        val cachedLikes = if (unknownLikes.isEmpty()) emptyMap() else cache.videoDataFor(unknownLikes)
+            .map { it.decode<VideoSummary>() }.associate { it.contentCode to it.isLiked }
+        val cachedBookmarks = if (unknownBookmarks.isEmpty()) emptyMap() else cache.articleDataFor(unknownBookmarks)
+            .map { it.decode<ArticleSummary>() }.associate { it.articleCode to it.isBookmarked }
+        val videos = results.videos.map { row ->
+            cachedLikes[row.contentCode]?.let { row.copy(isLiked = it) } ?: row
+        }
+        val articles = results.articles.map { row ->
+            cachedBookmarks[row.articleCode]?.let { row.copy(isBookmarked = it) } ?: row
+        }
         cache.saveChannels(channels.map { ChannelEntity(it.id, "${it.name} ${it.description}", it.json()) })
         cache.saveVideos(videos.map { VideoEntity(it.contentCode, it.siteId, it.title, it.json()) })
         cache.saveArticles(articles.map { ArticleEntity(it.articleCode, it.siteId, "${it.title} ${it.excerpt.orEmpty()}", it.json()) })
         // Retire only fields acknowledged before the request started. Pending writes always win.
         queue.dao.retire(FOLLOW_CHANNEL, channels.map { it.id.toString() }, started)
         val codes = videos.map { it.contentCode }
-        queue.dao.retire(LIKE_VIDEO, codes, started)
         queue.dao.retire(WATCH_PROGRESS, codes, started)
-        queue.dao.retire(BOOKMARK_ARTICLE, articles.map { it.articleCode }, started)
+        return SearchResults(channels, videos, articles)
     }
 
     private suspend fun <T> refresh(
@@ -132,10 +159,12 @@ class LocalFirstNicoChannelRepository internal constructor(
         if (!online) return@withLock
         val started = clock()
         if (!force && policy.fresh(cache.fetchedAt(key), started, ttl)) return@withLock
+        val account = queue.generation
         val data = fetch()
         transaction.run {
+            if (queue.changingAccount || account != queue.generation) return@run
             persist(data, started)
-            cache.stamp(SyncMetadataEntity(key, clock()))
+            if (!key.startsWith("danmaku/") || !force) cache.stamp(SyncMetadataEntity(key, clock()))
         }
     }
 
@@ -143,41 +172,64 @@ class LocalFirstNicoChannelRepository internal constructor(
         if (policy.canPrefetch(network.connectionState.value, settings.settings.first())) refreshPortal()
     }
 
-    override suspend fun refreshPortal() = refreshPortal(false)
-    suspend fun refreshPortal(force: Boolean) {
-        refresh("banners", policy.portalMs, force, api::banners) { rows, _ ->
-            cache.clearBanners()
-            cache.insertBanners(rows.map { PortalBannerEntity(it.id, it.json()) })
-        }
-        refresh("headlines", policy.portalMs, force, api::headlines) { rows, _ ->
-            cache.clearHeadlines()
-            cache.insertHeadlines(rows.map { PortalHeadlineEntity(it.id, it.json()) })
-        }
-        refresh("portal", policy.portalMs, force, {
-            SearchResults(api.channels(1), api.videos(null, 1), api.articles(null, 1))
-        }, ::save)
+    private suspend fun sections(vararg jobs: suspend () -> Unit) = supervisorScope {
+        val results = jobs.map { job -> async { runCatching { job() } } }.awaitAll()
+        // Report failure to the UI only after all successful sections have committed.
+        results.forEach { it.getOrThrow() }
     }
 
-    override suspend fun refreshChannel(siteId: Long) = refreshChannel(siteId, false)
-    suspend fun refreshChannel(siteId: Long, force: Boolean) {
-        refresh("channel/$siteId", policy.channelMs, force, { api.channel(siteId) }) { row, start ->
-            save(SearchResults(listOf(row.summary), emptyList(), emptyList()), start)
-            cache.saveChannel(ChannelDetailEntity(siteId, row.json()))
-        }
-        refresh("feed/$siteId", policy.channelMs, force, {
-            SearchResults(emptyList(), api.videos(siteId, 1), api.articles(siteId, 1))
-        }, ::save)
-    }
+    override suspend fun refreshPortal(force: Boolean) = sections(
+        {
+            refresh("banners", policy.portalMs, force, api::banners) { rows, _ ->
+                cache.clearBanners()
+                cache.insertBanners(rows.map { PortalBannerEntity(it.id, it.json()) })
+            }
+        },
+        {
+            refresh("headlines", policy.portalMs, force, api::headlines) { rows, _ ->
+                cache.clearHeadlines()
+                cache.insertHeadlines(rows.map { PortalHeadlineEntity(it.id, it.json()) })
+            }
+        },
+        {
+            refresh("channels", policy.portalMs, force, { api.channels(1) }) { rows, start ->
+                save(SearchResults(rows, emptyList(), emptyList()), start)
+            }
+        },
+        { refreshVideos(null, force) },
+        { refreshArticles(null, force) },
+    )
 
-    override suspend fun refreshVideo(contentCode: String) = refreshVideo(contentCode, false)
-    suspend fun refreshVideo(contentCode: String, force: Boolean) =
+    private suspend fun refreshVideos(siteId: Long?, force: Boolean) =
+        refresh("videos/$siteId", if (siteId == null) policy.portalMs else policy.channelMs, force,
+            { api.videos(siteId, 1) }) { rows, start ->
+            save(SearchResults(emptyList(), rows, emptyList()), start)
+        }
+
+    private suspend fun refreshArticles(siteId: Long?, force: Boolean) =
+        refresh("articles/$siteId", if (siteId == null) policy.portalMs else policy.channelMs, force,
+            { api.articles(siteId, 1) }) { rows, start ->
+            save(SearchResults(emptyList(), emptyList(), rows), start)
+        }
+
+    override suspend fun refreshChannel(siteId: Long, force: Boolean) = sections(
+        {
+            refresh("channel/$siteId", policy.channelMs, force, { api.channel(siteId) }) { row, start ->
+                save(SearchResults(listOf(row.summary), emptyList(), emptyList()), start)
+                cache.saveChannel(ChannelDetailEntity(siteId, row.json()))
+            }
+        },
+        { refreshVideos(siteId, force) },
+        { refreshArticles(siteId, force) },
+    )
+
+    override suspend fun refreshVideo(contentCode: String, force: Boolean) =
         refresh("video/$contentCode", policy.detailMs, force, { api.video(contentCode) }) { row, start ->
             save(SearchResults(emptyList(), listOf(row.summary), emptyList()), start)
             cache.saveVideo(VideoDetailEntity(contentCode, row.json()))
         }
 
-    override suspend fun refreshArticle(articleCode: String) = refreshArticle(articleCode, false)
-    suspend fun refreshArticle(articleCode: String, force: Boolean) {
+    override suspend fun refreshArticle(articleCode: String, force: Boolean) {
         refresh("article/$articleCode", policy.detailMs, force, { api.article(articleCode) }) { row, start ->
             save(SearchResults(emptyList(), emptyList(), listOf(row.summary)), start)
             cache.saveArticle(ArticleDetailEntity(articleCode, row.json()))
@@ -187,13 +239,29 @@ class LocalFirstNicoChannelRepository internal constructor(
         }
     }
 
+    internal suspend fun receiveComment(code: String, comment: DanmakuComment) = transaction.run {
+        saveComments(code, listOf(comment))
+    }
+
+    private suspend fun saveComments(code: String, rows: List<DanmakuComment>) {
+        for (row in rows) {
+            // Some servers assign a new ID instead of echoing our idempotency key.
+            if (row.isSelf) {
+                cache.localEchoes(code, row.playbackTimeMs, row.id)
+                    .firstOrNull { it.data.decode<DanmakuComment>().message == row.message }
+                    ?.let { cache.removeEcho(code, it.id) }
+            }
+        }
+        cache.addDanmaku(rows.map { DanmakuCommentEntity(code, it.id, it.playbackTimeMs, it.json(), false) })
+    }
+
     suspend fun refreshVideoComments(code: String, fromMs: Long, toMs: Long, force: Boolean = false) =
         refresh("danmaku/$code/$fromMs/$toMs", policy.detailMs, force,
             { api.videoComments(code, fromMs, toMs) }) { rows, _ ->
-            cache.addDanmaku(rows.map { DanmakuCommentEntity(code, it.id, it.playbackTimeMs, it.json(), false) })
+            saveComments(code, rows)
         }
 
-    suspend fun refreshNotifications(force: Boolean = false) =
+    override suspend fun refreshNotifications(force: Boolean) =
         refresh("notifications", policy.portalMs, force, { api.notifications(1) }) { rows, _ ->
             cache.clearNotifications()
             cache.insertNotifications(rows.map { NotificationEntity(it.id, it.json()) })
@@ -220,7 +288,19 @@ class LocalFirstNicoChannelRepository internal constructor(
     suspend fun postVideoComment(contentCode: String, comment: DanmakuComment) =
         write(POST_VIDEO_COMMENT, contentCode, comment.json(), comment.id.ifBlank { UUID.randomUUID().toString() })
 
-    suspend fun clearCache() = transaction.run {
+    override suspend fun clearCache() = clear(accountChange = false)
+
+    internal suspend fun resetAccount() {
+        clear(accountChange = true)
+        (api as? DefaultNicoChannelApiClient)?.resetAccount()
+    }
+
+    private suspend fun clear(accountChange: Boolean) = transaction.run {
+        if (accountChange) {
+            queue.resetAccount()
+            cache.clearPendingComments()
+            cache.clearPendingDanmaku()
+        }
         with(cache) {
             clearBanners()
             clearHeadlines()
@@ -236,6 +316,6 @@ class LocalFirstNicoChannelRepository internal constructor(
             clearNotifications()
             clearMetadata()
         }
-        queue.dao.clearSynced()
+        if (!accountChange) queue.dao.clearSynced()
     }
 }

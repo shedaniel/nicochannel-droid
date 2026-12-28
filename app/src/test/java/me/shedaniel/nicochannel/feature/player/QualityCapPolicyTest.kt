@@ -10,8 +10,8 @@ class QualityCapPolicyTest {
 
     @Test fun autoFollowsConnection() {
         assertEquals(1920 to 1080, QualityCapPolicy.maxSize(WIFI, settings))
-        assertEquals(854 to 480, QualityCapPolicy.maxSize(CELLULAR, settings))
-        assertEquals(854 to 480, QualityCapPolicy.maxSize(ROAMING, settings))
+        assertEquals(1280 to 720, QualityCapPolicy.maxSize(CELLULAR, settings))
+        assertEquals(1280 to 720, QualityCapPolicy.maxSize(ROAMING, settings))
         assertEquals(Int.MAX_VALUE to Int.MAX_VALUE, QualityCapPolicy.maxSize(WIFI, AppSettings()))
         assertEquals(1280 to 720, QualityCapPolicy.maxSize(WIFI, settings, VideoQuality.P720))
     }

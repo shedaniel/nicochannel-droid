@@ -26,6 +26,9 @@ data class LocalState(
 
 @Dao
 interface MutationDao {
+    @Query("DELETE FROM PendingMutationEntity") suspend fun clearPending()
+    @Query("DELETE FROM LocalState") suspend fun clearStates()
+    @Query("DELETE FROM MutationReceipt") suspend fun clearReceipts()
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun claim(receipt: MutationReceipt): Long
     @Insert suspend fun insert(row: PendingMutationEntity)
     @Upsert suspend fun saveState(row: LocalState)
@@ -67,21 +70,47 @@ class RoomMutationQueue internal constructor(
     private val transaction: TransactionRunner,
     private val schedule: (Long) -> Unit,
     private val clock: () -> Long,
+    private val selfLabel: String,
 ) : MutationQueue {
-    constructor(database: NicoChannelDatabase, schedule: (Long) -> Unit, clock: () -> Long = System::currentTimeMillis) :
-        this(database.mutations(), database.cache(), TransactionRunner { database.withTransaction(it) }, schedule, clock)
+    constructor(database: NicoChannelDatabase, selfLabel: String, schedule: (Long) -> Unit, clock: () -> Long = System::currentTimeMillis) :
+        this(database.mutations(), database.cache(), TransactionRunner { database.withTransaction(it) }, schedule, clock, selfLabel)
+
+    @Volatile internal var generation = 0L
+        private set
+
+    @Volatile internal var changingAccount = false
+        private set
+
+    internal suspend fun changeAccount(block: suspend () -> Unit) {
+        changingAccount = true
+        generation++
+        try {
+            block()
+        } finally {
+            generation++
+            changingAccount = false
+        }
+    }
+
+    internal suspend fun resetAccount() {
+        dao.clearPending()
+        dao.clearStates()
+        dao.clearReceipts()
+    }
 
     override val pendingCount = dao.count().distinctUntilChanged()
 
     override suspend fun enqueue(mutation: PendingMutation) {
+        val account = generation
         var inserted = false
         transaction.run {
+            if (changingAccount || account != generation) return@run
             val key = mutation.idempotencyKey
             if (dao.claim(MutationReceipt(key)) == -1L) return@run
             val target = mutation.targetId
             when (mutation.type) {
                 POST_ARTICLE_COMMENT -> {
-                    val comment = ArticleComment(key, "You", mutation.payloadJson.decode<ArticlePayload>().body,
+                    val comment = ArticleComment(key, selfLabel, mutation.payloadJson.decode<ArticlePayload>().body,
                         Instant.ofEpochMilli(mutation.createdAtEpochMs).toString())
                     cache.addComments(listOf(ArticleCommentEntity(target, key, comment.json(), true)))
                 }

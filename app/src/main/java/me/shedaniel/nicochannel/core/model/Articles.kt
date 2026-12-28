@@ -17,6 +17,7 @@ data class ArticleSummary(
     val commentCount: Long,
     val categories: List<String>,
     val isBookmarked: Boolean,
+    val bookmarkStateKnown: Boolean = true,
 )
 
 @Serializable

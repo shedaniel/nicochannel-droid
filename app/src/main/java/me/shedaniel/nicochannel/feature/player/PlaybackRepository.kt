@@ -15,7 +15,7 @@ data class PlayerState(
 
 interface PlaybackRepository {
     suspend fun stream(contentCode: String): PlaybackStream
-    fun comments(contentCode: String, fromMs: Long, toMs: Long): Flow<List<DanmakuComment>>
+    fun comments(contentCode: String, fromMs: Long, toMs: Long, livePosition: (() -> Long)? = null): Flow<List<DanmakuComment>>
     suspend fun postComment(contentCode: String, comment: DanmakuComment)
     suspend fun saveProgress(contentCode: String, positionMs: Long)
 }

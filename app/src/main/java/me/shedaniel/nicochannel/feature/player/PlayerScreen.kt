@@ -1,5 +1,7 @@
 package me.shedaniel.nicochannel.feature.player
 
+import me.shedaniel.nicochannel.R
+import androidx.compose.ui.res.stringResource
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -44,6 +46,7 @@ fun PlayerScreen(
     val comments by model.comments.collectAsStateWithLifecycle()
     val detail by model.detail.collectAsStateWithLifecycle()
     LaunchedEffect(request) { model.open(request) }
+    DisposableEffect(model) { onDispose { model.detachUi() } }
     LifecycleStartEffect(model) {
         model.visible(true)
         onStopOrDispose { model.visible(false) }
@@ -98,13 +101,13 @@ fun PlayerScreen(
                 DanmakuOverlay(comments, ui.player.danmaku, { ctrl.player.currentPosition }, Modifier.fillMaxSize())
                 if (!pip) {
                     when {
-                        ui.confirmation -> Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
+                        ui.confirmation -> Column(Modifier.playerInsets().verticalScroll(rememberScrollState()).padding(16.dp),
                             horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(PlayerStrings.roaming, color = Color.White)
-                            Button(ctrl::confirmRoaming) { Text(PlayerStrings.allowOnce) }
-                            if (onSettings != null) TextButton(onSettings) { Text(PlayerStrings.settings) }
+                            Text(stringResource(R.string.player_roaming), color = Color.White)
+                            Button(ctrl::confirmRoaming) { Text(stringResource(R.string.player_allow_once)) }
+                            if (onSettings != null) TextButton(onSettings) { Text(stringResource(R.string.player_settings)) }
                         }
-                        ui.error != null -> Button({ ctrl.open(request) }) { Text(PlayerStrings.retry) }
+                        ui.error != null -> Button({ model.open(request, force = true) }, Modifier.playerInsets()) { Text(stringResource(R.string.player_retry)) }
                         else -> PlayerControls(ui, ctrl, full, helper, interacting, action)
                     }
                 }
@@ -127,7 +130,7 @@ fun PlayerScreen(
                 panel(Modifier.weight(1f).fillMaxWidth())
             }
         }
-        if (!pip) SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
+        if (!pip) SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).playerInsets())
     }
     if (full || pip) SideEffect { typing = false }
 }
@@ -147,7 +150,7 @@ private fun CommentPanel(
         if (state.isLive && comments.isNotEmpty()) list.scrollToItem(comments.size)
     }
     Surface(modifier) {
-        Column(Modifier.imePadding().navigationBarsPadding()) {
+        Column(Modifier.playerInsets().imePadding()) {
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list,
                 contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item {
@@ -156,11 +159,11 @@ private fun CommentPanel(
                         Text(it, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium)
                     }
                     HorizontalDivider(Modifier.padding(vertical = 12.dp))
-                    Text(PlayerStrings.count(comments.size), style = MaterialTheme.typography.titleSmall)
+                    Text(stringResource(R.string.player_count, comments.size), style = MaterialTheme.typography.titleSmall)
                 }
                 items(comments, key = { it.id }) { comment ->
                     val tint = if (comment.isSelf) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    Text(formatTime(comment.playbackTimeMs) + if (comment.isPending) PlayerStrings.pending else "",
+                    Text(formatTime(comment.playbackTimeMs) + if (comment.isPending) stringResource(R.string.player_pending) else "",
                         color = tint, style = MaterialTheme.typography.labelSmall)
                     Text(comment.message)
                 }
@@ -168,11 +171,11 @@ private fun CommentPanel(
             if (detail?.allowComments != false) Row(Modifier.fillMaxWidth().padding(8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(body, { body = it }, Modifier.weight(1f).onFocusChanged { typing(it.isFocused) },
-                    placeholder = { Text(PlayerStrings.comment) }, singleLine = true)
+                    placeholder = { Text(stringResource(R.string.player_comment)) }, singleLine = true)
                 IconButton({
                     send(body)
                     body = ""
-                }, enabled = body.isNotBlank()) { Icon(Icons.AutoMirrored.Rounded.Send, PlayerStrings.send) }
+                }, enabled = body.isNotBlank()) { Icon(Icons.AutoMirrored.Rounded.Send, stringResource(R.string.player_send)) }
             }
         }
     }

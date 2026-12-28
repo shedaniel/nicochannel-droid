@@ -7,7 +7,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.*
 import me.shedaniel.nicochannel.core.model.*
 import java.io.IOException
 
@@ -17,13 +17,21 @@ class DataStoreSettingsRepository(private val store: DataStore<Preferences>) : S
     constructor(context: Context) : this(context.applicationContext.settingsStore)
 
     private val key = stringPreferencesKey("app_settings")
-    private val defaults = AppSettings(
-        cellularMaxQuality = VideoQuality.P720, danmakuOpacity = 0.85f, backgroundAudioEnabled = true,
-    )
+    private val defaults = AppSettings()
+    private val legacyDefaults = buildJsonObject {
+        put("cellularMaxQuality", VideoQuality.P480.name)
+        put("backgroundAudioEnabled", false)
+        put("danmakuOpacity", .9f)
+    }
+    private val codec = Json { encodeDefaults = true }
 
     private fun read(prefs: Preferences): AppSettings = try {
-        prefs[key]?.decode<AppSettings>() ?: defaults
-    } catch (_: SerializationException) {
+        prefs[key]?.let { raw ->
+            // Older JSON omitted values equal to the old Kotlin defaults, including an explicit opt-out.
+            val fields = Json.parseToJsonElement(raw).jsonObject
+            Json.decodeFromJsonElement(AppSettings.serializer(), JsonObject(legacyDefaults + fields))
+        } ?: defaults
+    } catch (_: IllegalArgumentException) {
         defaults
     }
 
@@ -32,6 +40,6 @@ class DataStoreSettingsRepository(private val store: DataStore<Preferences>) : S
     }.map(::read).distinctUntilChanged()
 
     override suspend fun update(transform: (AppSettings) -> AppSettings) {
-        store.edit { it[key] = transform(read(it)).json() }
+        store.edit { it[key] = codec.encodeToString(AppSettings.serializer(), transform(read(it))) }
     }
 }

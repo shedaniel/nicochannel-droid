@@ -1,5 +1,6 @@
 package me.shedaniel.nicochannel.feature.player
 
+import me.shedaniel.nicochannel.R
 import android.content.Context
 import androidx.media3.common.*
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -23,7 +24,7 @@ data class PlaybackUi(
 
 /** Lives with the service so notification actions and background playback share the same clock. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-class PlayerController(context: Context, private val container: AppContainer) : Player.Listener {
+class PlayerController(private val context: Context, private val container: AppContainer) : Player.Listener {
     val player = ExoPlayer.Builder(context).build().apply {
         setAudioAttributes(AudioAttributes.DEFAULT, true)
         setHandleAudioBecomingNoisy(true)
@@ -215,7 +216,7 @@ class PlayerController(context: Context, private val container: AppContainer) : 
 
     override fun onPlayerError(error: PlaybackException) = failed()
     private fun failed() {
-        ui.update { it.copy(error = PlayerStrings.playbackError) }
+        ui.update { it.copy(error = context.getString(R.string.player_playback_error)) }
     }
 
     fun release() {

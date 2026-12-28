@@ -33,6 +33,12 @@ data class DetailRow(val detail: String, val summary: String)
 
 @Dao
 interface CacheDao {
+    @Query("SELECT data FROM VideoEntity WHERE code IN (:codes)") suspend fun videoDataFor(codes: List<String>): List<String>
+    @Query("SELECT data FROM ArticleEntity WHERE code IN (:codes)") suspend fun articleDataFor(codes: List<String>): List<String>
+    @Query("SELECT siteId FROM VideoEntity WHERE code=:code") suspend fun videoSite(code: String): Long?
+    @Query("SELECT data FROM ArticleEntity WHERE code=:code") suspend fun articleData(code: String): String?
+    @Query("DELETE FROM ArticleCommentEntity WHERE isPending=1") suspend fun clearPendingComments()
+    @Query("DELETE FROM DanmakuCommentEntity WHERE isPending=1") suspend fun clearPendingDanmaku()
     @Query("SELECT data FROM PortalBannerEntity ORDER BY rowid") fun banners(): Flow<List<String>>
     @Query("SELECT data FROM PortalHeadlineEntity ORDER BY rowid") fun headlines(): Flow<List<String>>
     @Query("SELECT data FROM ChannelEntity ORDER BY rowid") fun channels(): Flow<List<String>>
@@ -69,7 +75,13 @@ interface CacheDao {
     @Upsert suspend fun saveVideo(row: VideoDetailEntity)
     @Upsert suspend fun saveArticle(row: ArticleDetailEntity)
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun addComments(rows: List<ArticleCommentEntity>)
-    @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun addDanmaku(rows: List<DanmakuCommentEntity>)
+    @Query("""SELECT d.* FROM DanmakuCommentEntity d JOIN MutationReceipt r ON r.idempotencyKey=d.id
+        WHERE d.code=:code AND d.timeMs=:time AND NOT EXISTS
+        (SELECT 1 FROM DanmakuCommentEntity WHERE code=:code AND id=:remoteId)""")
+    suspend fun localEchoes(code: String, time: Long, remoteId: String): List<DanmakuCommentEntity>
+    @Query("DELETE FROM DanmakuCommentEntity WHERE code=:code AND id=:id")
+    suspend fun removeEcho(code: String, id: String)
+    @Upsert suspend fun addDanmaku(rows: List<DanmakuCommentEntity>)
     @Insert suspend fun insertNotifications(rows: List<NotificationEntity>)
     @Upsert suspend fun saveProfile(row: UserProfileEntity)
 

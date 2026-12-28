@@ -41,6 +41,7 @@ internal fun JsonObject.channelDetail(siteId: Long): ChannelDetail {
 internal fun JsonObject.videoSummary(defaultSite: Long, live: Boolean = false, code: String = ""): VideoSummary {
     val site = obj("fanclub_site")
     val aggregate = obj("video_aggregate_info")
+    val deliveryTargetId = obj("video_delivery_target").num("id")
     val finished = str("live_finished_at") != null
     val started = str("live_started_at") != null
     val type = when {
@@ -54,10 +55,10 @@ internal fun JsonObject.videoSummary(defaultSite: Long, live: Boolean = false, c
         str("thumbnail_url"), str("display_date", "released_at"), obj("active_video_filename").num("length") ?: 0,
         type, flag("is_live_now") || started && !finished,
         flag("is_scheduled") || !started && !finished && str("live_scheduled_start_at") != null,
-        obj("video_delivery_target").num("id") == 3L, flag("start_with_free_part_flg") || rows("video_free_periods").isNotEmpty(),
+        deliveryTargetId == 1L || deliveryTargetId == 3L, flag("start_with_free_part_flg") || rows("video_free_periods").isNotEmpty(),
         aggregate.num("total_views"), aggregate.num("number_of_comments"),
         (obj("user_video_play_history").num("playback_time", "play_time") ?: 0) * 1000,
-        flag("is_liked"), rows("video_tags").mapNotNull { it.str("tag") },
+        flag("is_liked"), rows("video_tags").mapNotNull { it.str("tag") }, str("is_liked") != null,
     )
 }
 
@@ -86,6 +87,6 @@ internal fun JsonObject.articleSummary(defaultSite: Long, fallback: ArticleSumma
         str("article_title", "title").orEmpty(), str("thumbnail_url"), str("excerpt"), str("publish_at", "published_at"),
         obj("article_authorization_type").num("id") == 3L, num("count_article_comments") ?: 0,
         rows("article_article_categories").mapNotNull { it.obj("article_category").str("category_name") },
-        flag("is_bookmarked"),
+        flag("is_bookmarked"), str("is_bookmarked") != null,
     )
 }

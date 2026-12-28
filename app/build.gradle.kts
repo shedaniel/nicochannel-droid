@@ -16,6 +16,7 @@ android {
         versionCode = 1
         versionName = "0.1.0"
     }
+    testOptions.unitTests.isIncludeAndroidResources = true
     buildFeatures { compose = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -54,6 +55,9 @@ dependencies {
     implementation(libs.security)
     ksp(libs.roomCompiler)
 
+    testImplementation("org.robolectric:robolectric:4.13")
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
     testImplementation(libs.junit)
     testImplementation(libs.coroutinesTest)
     testImplementation(libs.mockwebserver)

@@ -16,13 +16,13 @@ enum class VideoQuality {
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val wifiMaxQuality: VideoQuality = VideoQuality.AUTO,
-    val cellularMaxQuality: VideoQuality = VideoQuality.P480,
+    val cellularMaxQuality: VideoQuality = VideoQuality.P720,
     val allowPlaybackOnRoaming: Boolean = false,
     val prefetchThumbnailsOnCellular: Boolean = false,
     val danmakuEnabled: Boolean = true,
-    val danmakuOpacity: Float = 0.9f,
+    val danmakuOpacity: Float = 0.85f,
     val danmakuSpeed: Float = 1f,
     val danmakuFontScale: Float = 1f,
-    val backgroundAudioEnabled: Boolean = false,
+    val backgroundAudioEnabled: Boolean = true,
     val defaultPlaybackSpeed: Float = 1f,
 )

@@ -12,7 +12,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle as observe
 import coil3.SingletonImageLoader
@@ -44,7 +44,7 @@ private fun Quality(label: Int, quality: VideoQuality, change: (VideoQuality) ->
 }
 
 @Composable
-private fun Adjustment(label: Int, value: Float, range: ClosedFloatingPointRange<Float>,
+internal fun Adjustment(label: Int, value: Float, range: ClosedFloatingPointRange<Float>,
     intervals: Int, change: (Float) -> Unit) {
     var drag by remember { mutableStateOf<Float?>(null) }
     val current = drag ?: value
@@ -54,7 +54,11 @@ private fun Adjustment(label: Int, value: Float, range: ClosedFloatingPointRange
         Text(stringResource(label))
         Text(display, color = MaterialTheme.colorScheme.primary)
     }
-    Slider(current, { drag = it }, valueRange = range, steps = intervals - 1, onValueChangeFinished = {
+    val description = stringResource(label)
+    Slider(current, { drag = it }, Modifier.semantics {
+        contentDescription = description
+        stateDescription = display
+    }, valueRange = range, steps = intervals - 1, onValueChangeFinished = {
         drag?.let(change)
         drag = null
     })
@@ -121,6 +125,7 @@ internal fun SettingsScreen(model: SettingsViewModel, config: AppSettings, login
             }
             OutlinedButton({
                 model.runAction {
+                    model.repo.clearCache()
                     val loader = SingletonImageLoader.get(context)
                     loader.memoryCache?.clear()
                     withContext(Dispatchers.IO) { loader.diskCache?.clear() }

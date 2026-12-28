@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -38,6 +39,9 @@ internal fun haptic(action: () -> Unit): () -> Unit {
     }
 }
 
+internal fun pendingColor(surface: Color) =
+    if (surface.luminance() > .5f) Color(0xFFB45309) else Color(0xFFFBBF24)
+
 @Composable
 fun SyncStatusDot(status: SyncStatus, onSync: () -> Unit) {
     val label = stringResource(when (status) {
@@ -59,16 +63,16 @@ fun SyncStatusDot(status: SyncStatus, onSync: () -> Unit) {
             val w = size.width
             when (status) {
                 SyncStatus.IDLE -> drawCircle(palette.primary, w * .36f)
-                SyncStatus.OFFLINE -> drawCircle(palette.outline, w * .4f, style = Stroke(2.dp.toPx()))
+                SyncStatus.OFFLINE -> drawCircle(palette.onSurfaceVariant, w * .4f, style = Stroke(2.dp.toPx()))
                 SyncStatus.PENDING_UPLOADS -> {
                     drawPath(Path().apply {
                         moveTo(w/2, 0f); lineTo(w, w/2); lineTo(w/2, w); lineTo(0f, w/2); close()
-                    }, Color(0xFFEA9B11))
+                    }, pendingColor(palette.surface))
                     drawCircle(Color.Black, w * .1f)
                 }
                 else -> drawPath(Path().apply {
                     moveTo(w/2, 0f); lineTo(w, w); lineTo(0f, w); close()
-                }, Color(0xFFF45358))
+                }, palette.error)
             }
         }
     }

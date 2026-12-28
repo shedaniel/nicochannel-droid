@@ -45,15 +45,16 @@ private class ProductionAppContainer(context: Context) : AppContainer {
     val httpClient: OkHttpClient = networkHttpClient(appContext.cacheDir, telemetry)
     override val pkce: Auth0PkceHelper = Auth0PkceHelper(httpClient)
     private val tokenStore = EncryptedAuthTokenStore(appContext)
-    override val session: AuthSessionManager = DefaultAuthSessionManager(tokenStore, pkce)
+    private val auth = DefaultAuthSessionManager(tokenStore, pkce)
     override val networkMonitor: NetworkMonitor = AndroidNetworkMonitor(appContext)
-    private val api = DefaultNicoChannelApiClient(httpClient, session)
+    private val api = DefaultNicoChannelApiClient(httpClient, auth)
     private val data = NicoChannelData(appContext, api, networkMonitor, applicationScope)
 
+    override val session: AuthSessionManager = data.accountSession(auth)
     override val repository: NicoChannelRepository = data.repository
     override val settings: SettingsRepository = data.settings
     override val syncEngine: SyncEngine = data.syncEngine
-    override val playback: PlaybackRepository = DefaultPlaybackRepository(appContext, api, data.queue)
+    override val playback: PlaybackRepository = DefaultPlaybackRepository(appContext, api, data.repository)
 }
 
 class NicoChannelApplication : Application(), SingletonImageLoader.Factory {

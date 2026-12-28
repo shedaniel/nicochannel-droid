@@ -17,10 +17,12 @@ interface NicoChannelRepository {
     fun notifications(): Flow<List<NotificationItem>>
     fun profile(): Flow<UserProfile?>
     suspend fun search(query: String, page: Int = 1): SearchResults
-    suspend fun refreshPortal()
-    suspend fun refreshChannel(siteId: Long)
-    suspend fun refreshVideo(contentCode: String)
-    suspend fun refreshArticle(articleCode: String)
+    suspend fun refreshPortal(force: Boolean = false)
+    suspend fun refreshNotifications(force: Boolean = false)
+    suspend fun clearCache()
+    suspend fun refreshChannel(siteId: Long, force: Boolean = false)
+    suspend fun refreshVideo(contentCode: String, force: Boolean = false)
+    suspend fun refreshArticle(articleCode: String, force: Boolean = false)
     suspend fun setFollowing(siteId: Long, following: Boolean)
     suspend fun setLiked(contentCode: String, liked: Boolean)
     suspend fun setBookmarked(articleCode: String, bookmarked: Boolean)

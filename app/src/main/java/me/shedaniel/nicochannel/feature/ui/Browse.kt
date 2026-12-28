@@ -45,7 +45,7 @@ internal fun HomeScreen(home: HomeViewModel, model: ChannelsViewModel, play: (St
     val refreshing by home.refreshing.observe()
     val live = videos.filter { it.isLiveNow }
     val latest = videos.filterNot { it.isLiveNow }
-    PullToRefreshBox(refreshing, home::refresh, Modifier.fillMaxSize()) {
+    PullToRefreshBox(refreshing, { home.refresh() }, Modifier.fillMaxSize()) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val columns = when {
                 maxWidth >= 1040.dp -> 3
@@ -96,7 +96,7 @@ internal fun HomeScreen(home: HomeViewModel, model: ChannelsViewModel, play: (St
                         }
                         if (latest.isNotEmpty()) Heading(R.string.latest)
                         if (!refreshing && videos.isEmpty() && headlines.isEmpty() && banners.isEmpty())
-                            EmptyState(retry = home::refresh)
+                            EmptyState(retry = { home.refresh() })
                     }
                 }
                 items(latest, key = { it.contentCode }) { VideoCard(it, model, play) }
@@ -131,7 +131,7 @@ internal fun ChannelsScreen(model: ChannelsViewModel, selected: Long?, open: (Lo
                 }
             }
             items(list, key = { it.id }) { ChannelRow(it, split && current == it.id, open) }
-            if (list.isEmpty()) item { EmptyState { model.runAction { model.repo.refreshPortal() } } }
+            if (list.isEmpty()) item { EmptyState { model.runAction { model.repo.refreshPortal(force = true) } } }
         }
         if (split && current != null) {
             VerticalDivider()
@@ -148,8 +148,8 @@ internal fun ChannelScreen(id: Long, model: ChannelsViewModel, read: (String) ->
     val videos by remember(id) { repo.videos(id) }.observeData(emptyList())
     val articles by remember(id) { repo.articles(id) }.observeData(emptyList())
     val channel = all.find { it.id == id } ?: detail?.summary
-    val retry: () -> Unit = { model.runAction { repo.refreshChannel(id) } }
-    LaunchedEffect(id) { retry() }
+    val retry: () -> Unit = { model.runAction { repo.refreshChannel(id, force = true) } }
+    LaunchedEffect(id) { model.runAction { repo.refreshChannel(id) } }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var expanded by rememberSaveable { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme.withChannelAccent(detail?.customAccentHex ?: channel?.accentColorHex)
@@ -254,6 +254,6 @@ internal fun ArticleList(id: Long, model: ChannelsViewModel, read: (String) -> U
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         items(articles, key = { it.articleCode }) { ArticleRow(it, read) }
-        if (articles.isEmpty()) item { EmptyState { model.runAction { model.repo.refreshChannel(id) } } }
+        if (articles.isEmpty()) item { EmptyState { model.runAction { model.repo.refreshChannel(id, force = true) } } }
     }
 }

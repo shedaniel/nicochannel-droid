@@ -1,6 +1,8 @@
 package me.shedaniel.nicochannel.core.data
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.test.*
@@ -8,6 +10,8 @@ import me.shedaniel.nicochannel.core.model.*
 import me.shedaniel.nicochannel.core.model.MutationType.*
 import me.shedaniel.nicochannel.core.network.*
 import me.shedaniel.nicochannel.feature.player.*
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -27,6 +31,9 @@ private class MemoryMutations : MutationDao {
     val overlays = MutableStateFlow<List<LocalState>>(emptyList())
     val pending = MutableStateFlow(0)
     val confirmed = mutableSetOf<String>()
+    override suspend fun clearPending() { rows.clear(); pending.value = 0 }
+    override suspend fun clearStates() { overlays.value = emptyList() }
+    override suspend fun clearReceipts() = receipts.clear()
     override fun count() = pending
     override fun states() = overlays
     override suspend fun claim(receipt: MutationReceipt) = if (receipts.add(receipt.idempotencyKey)) 1L else -1L
@@ -89,6 +96,8 @@ class LocalFirstTest {
     private val video = VideoSummary("v", 7, title = "Music", durationSeconds = 10, type = ContentType.VOD,
         isLiveNow = false, isScheduled = false, isMemberOnly = false, hasFreePreview = true,
         viewCount = null, commentCount = null, resumePositionMs = 0, isLiked = false, tags = emptyList())
+    private val article = ArticleSummary(55, "post", 7, themeRelativeUrl = "blog", title = "Music",
+        isMemberOnly = false, commentCount = 0, categories = emptyList(), isBookmarked = false)
     private val calls = mutableListOf<String>()
     private val sent = mutableListOf<PendingMutation>()
     private var submit: suspend (PendingMutation) -> Unit = {}
@@ -97,7 +106,8 @@ class LocalFirstTest {
         when (name) {
             "channels" -> listOf(channel)
             "videos" -> listOf(video)
-            "articles", "banners", "headlines" -> emptyList<Any>()
+            "articles" -> listOf(article)
+            "banners", "headlines", "notifications", "videoComments" -> emptyList<Any>()
             else -> error("Unexpected API call $name")
         }
     }
@@ -112,8 +122,14 @@ class LocalFirstTest {
     private val stamps = mutableMapOf<String, Long>()
     private val comments = mutableListOf<ArticleCommentEntity>()
     private val danmaku = mutableListOf<DanmakuCommentEntity>()
+    private val cleared = mutableSetOf<String>()
     private val cache = stub<CacheDao> { name, args ->
         when (name) {
+            "videoDataFor" -> listOf(video.copy(isLiked = true).json())
+            "articleDataFor" -> listOf(article.copy(isBookmarked = true).json())
+            "videoSite" -> video.siteId
+            "articleData" -> article.json()
+            "articles" -> flowOf(listOf(article.json()))
             "channels" -> flowOf(listOf(channel.json()))
             "videos" -> flowOf(listOf(video.json()))
             "findChannels" -> listOf(channel.json())
@@ -122,21 +138,157 @@ class LocalFirstTest {
             "fetchedAt" -> stamps[args[0]]
             "stamp" -> (args[0] as SyncMetadataEntity).let { stamps[it.cacheKey] = it.lastFetchedAtEpochMs }
             "addComments" -> comments.addAll((args[0] as List<*>).filterIsInstance<ArticleCommentEntity>())
-            "addDanmaku" -> danmaku.addAll((args[0] as List<*>).filterIsInstance<DanmakuCommentEntity>())
-            "comments" -> flowOf(comments.map { it.copy(isPending = it.id !in dao.confirmed) })
-            "danmaku" -> flowOf(danmaku.map { it.copy(isPending = it.id !in dao.confirmed) })
+            "addDanmaku" -> (args[0] as List<*>).filterIsInstance<DanmakuCommentEntity>().forEach { row ->
+                danmaku.removeAll { it.id == row.id }
+                danmaku += row
+            }
+            "comments" -> flowOf(comments.map { it.copy(isPending = it.isPending && it.id !in dao.confirmed) })
+            "danmaku" -> flowOf(danmaku.map { it.copy(isPending = it.isPending && it.id !in dao.confirmed) })
             "saveChannels", "saveVideos", "saveArticles", "clearBanners", "clearHeadlines",
-            "insertBanners", "insertHeadlines" -> Unit
+            "insertBanners", "insertHeadlines", "insertNotifications", "saveVideo", "saveArticle" -> Unit
+            "clearPendingComments" -> comments.removeAll { it.isPending }
+            "clearPendingDanmaku" -> danmaku.removeAll { it.isPending }
+            "clearComments" -> comments.removeAll { !it.isPending }
+            "clearDanmaku" -> danmaku.removeAll { !it.isPending }
+            "clearChannels", "clearChannelDetails", "clearArticles", "clearArticleDetails", "clearVideos",
+            "clearVideoDetails", "clearProfile", "clearNotifications", "clearMetadata" -> cleared.add(name)
             else -> error("Unexpected cache call $name")
         }
     }
     private val transaction = TransactionRunner { it() }
     private val scheduled = mutableListOf<Long>()
-    private val queue = RoomMutationQueue(dao, cache, transaction, { scheduled += it }, { now })
+    private val queue = RoomMutationQueue(dao, cache, transaction, { scheduled += it }, { now }, "自分")
     private val repo = LocalFirstNicoChannelRepository(cache, transaction, api, queue, monitor, settings, CachePolicy()) { now }
     private fun TestScope.engine() = DefaultSyncEngine(queue, api, monitor, backgroundScope,
         { now }, BackoffPolicyCalculator(jitterFactor = 0.0))
     private fun online() { monitor.connectionState.value = ConnectionState.WIFI }
+
+    @Test fun freshClientUsesRoomForPlaybackDetailsAndArticleComments() = runTest {
+        online()
+        MockWebServer().use { server ->
+            val cold = DefaultNicoChannelApiClient(baseUrl = server.url("/fc").toString())
+            val repository = LocalFirstNicoChannelRepository(cache, transaction, cold, queue, monitor, settings, CachePolicy()) { now }
+            fun reply(json: String) = server.enqueue(MockResponse().setBody(json))
+            reply("""{"content_url":"https://cdn.example/v.m3u8"}""")
+            cold.playbackStream("v")
+            assertEquals("7", server.takeRequest().getHeader("fc_site_id"))
+            reply("""{"video_page":{"title":"video"}}""")
+            repository.refreshVideo("v")
+            assertEquals("7", server.takeRequest().getHeader("fc_site_id"))
+            reply("""{"article":{"title":"article"}}""")
+            reply("""{"article_comments":[]}""")
+            repository.refreshArticle("post")
+            assertEquals("/fc/fanclub_sites/7/article_themes/blog/articles/post", server.takeRequest().path)
+            assertTrue(server.takeRequest().path!!.startsWith("/fc/articles/55/article_comments?"))
+            repository.refreshVideo("v")
+            repository.refreshArticle("post")
+            assertEquals(4, server.requestCount)
+        }
+    }
+
+    @Test fun cacheClearKeepsPendingWritesButLogoutRemovesAllAccountState() = runTest {
+        repo.setFollowing(7, true)
+        repo.setLiked("v", true)
+        repo.setBookmarked("post", true)
+        repo.postArticleComment("post", "hello")
+        repo.postVideoComment("v", DanmakuComment("mine", 10, "hello", now,
+            position = DanmakuPosition.TOP, colorHex = "#FFFFFF"))
+        repo.clearCache()
+        assertEquals(5, dao.rows.size)
+        assertEquals("自分", repo.articleComments("post").first().single().authorName)
+        assertTrue(danmaku.single().isPending)
+        cleared.clear()
+        val engine = engine()
+        engine.changeAccount { repo.resetAccount() }
+        assertTrue(cleared.containsAll(listOf("clearProfile", "clearNotifications", "clearMetadata")))
+        assertTrue(dao.rows.isEmpty() && dao.receipts.isEmpty() && dao.overlays.value.isEmpty())
+        assertTrue(comments.isEmpty() && danmaku.isEmpty())
+        online()
+        engine.sync()
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test fun accountChangeWaitsForActiveUploadAndDiscardsRetries() = runTest {
+        repo.setFollowing(7, true)
+        val gate = CompletableDeferred<Unit>()
+        submit = { gate.await(); throw IOException() }
+        online()
+        val engine = engine()
+        runCurrent()
+        val logout = launch { engine.changeAccount { repo.resetAccount() } }
+        runCurrent()
+        assertFalse(logout.isCompleted)
+        gate.complete(Unit)
+        logout.join()
+        now += 60000
+        engine.sync()
+        assertEquals(1, sent.size)
+        assertTrue(dao.rows.isEmpty())
+    }
+
+    @Test fun omittedFlagsKeepPreviouslyCachedValuesInSearch() = runTest {
+        val incomplete = object : NicoChannelApiClient by api {
+            override suspend fun search(query: String, page: Int) = SearchResults(emptyList(),
+                listOf(video.copy(likeStateKnown = false)), listOf(article.copy(bookmarkStateKnown = false)))
+        }
+        val repository = LocalFirstNicoChannelRepository(cache, transaction, incomplete, queue, monitor, settings, CachePolicy()) { now }
+        online()
+        val results = repository.search("Music")
+        assertTrue(results.videos.single().isLiked)
+        assertTrue(results.articles.single().isBookmarked)
+    }
+
+    @Test fun acknowledgedPreferencesSurviveMissingServerFields() = runTest {
+        repo.setLiked("v", true)
+        repo.setBookmarked("post", true)
+        dao.rows.keys.toList().forEach { queue.remove(it) }
+        now++
+        online()
+        repo.refreshPortal()
+        assertTrue(repo.videos().first().single().isLiked)
+        assertTrue(repo.articles().first().single().isBookmarked)
+    }
+
+    @Test fun partialFailuresCommitOtherSectionsAndRetryOnlyFailures() = runTest {
+        val broken = object : NicoChannelApiClient by api {
+            override suspend fun banners(): List<PortalBanner> = throw IOException()
+            override suspend fun channel(siteId: Long): ChannelDetail = throw IOException()
+        }
+        val repository = LocalFirstNicoChannelRepository(cache, transaction, broken, queue, monitor, settings, CachePolicy()) { now }
+        online()
+        assertTrue(runCatching { repository.refreshPortal() }.exceptionOrNull() is IOException)
+        assertTrue(runCatching { repository.refreshChannel(7) }.exceptionOrNull() is IOException)
+        assertTrue(stamps.keys.containsAll(listOf("channels", "headlines", "articles/null", "videos/null", "videos/7", "articles/7")))
+        assertFalse("banners" in stamps)
+        calls.clear()
+        repo.refreshPortal()
+        assertEquals(listOf("banners"), calls)
+    }
+
+    @Test fun notificationRetryForcesFetchWithinTtl() = runTest {
+        online()
+        repeat(2) { repo.refreshNotifications() }
+        repo.refreshNotifications(force = true)
+        assertEquals(listOf("notifications", "notifications"), calls)
+    }
+
+    @Test fun liveEchoReplacesPendingAndPollingStopsOnCancellation() = runTest {
+        val comment = DanmakuComment("mine", 10, "hi", now, position = DanmakuPosition.TOP, colorHex = "#FFFFFF")
+        repo.postVideoComment("v", comment)
+        online()
+        val job = backgroundScope.launch {
+            observeComments(repo, "v", 0, 100, { 100L }) {
+                flow { emit(comment); throw IOException("socket unavailable") }
+            }.collect()
+        }
+        runCurrent()
+        assertFalse(repo.videoComments("v", 0, 100).first().single().isPending)
+        advanceTimeBy(5100)
+        assertEquals(2, calls.count { it == "videoComments" })
+        job.cancelAndJoin()
+        advanceTimeBy(10000)
+        assertEquals(2, calls.count { it == "videoComments" })
+    }
 
     @Test fun offlineReadsAndSearchUseOnlyCache() = runTest {
         repo.refreshPortal()
@@ -301,6 +453,16 @@ class LocalFirstTest {
         assertEquals(replacement, sent.last().id)
         assertEquals(0, queue.pendingCount.first())
         assertFalse(repo.channels().first().single().isFollowing)
+    }
+
+    @Test fun legacySettingsDoNotReenableBackgroundAudio() = runTest {
+        val store = PreferenceDataStoreFactory.create(scope = backgroundScope) {
+            temp.root.resolve("old.preferences_pb")
+        }
+        store.edit { it[stringPreferencesKey("app_settings")] = "{}" }
+        val previous = DataStoreSettingsRepository(store).settings.first()
+        assertFalse(previous.backgroundAudioEnabled)
+        assertEquals(VideoQuality.P480, previous.cellularMaxQuality)
     }
 
     @Test fun settingsDefaultsAndRoundTrip() = runTest {

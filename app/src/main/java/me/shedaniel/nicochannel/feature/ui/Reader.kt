@@ -70,8 +70,8 @@ internal fun ReaderScreen(code: String, model: ChannelsViewModel) {
     val repo = model.repo
     val article by remember(code) { repo.article(code) }.observeData(null)
     val comments by remember(code) { repo.articleComments(code) }.observeData(emptyList())
-    val retry: () -> Unit = { model.runAction { repo.refreshArticle(code) } }
-    LaunchedEffect(code) { retry() }
+    val retry: () -> Unit = { model.runAction { repo.refreshArticle(code, force = true) } }
+    LaunchedEffect(code) { model.runAction { repo.refreshArticle(code) } }
     val detail = article ?: return EmptyState(retry = retry)
     val summary = detail.summary
     val linkColor = MaterialTheme.colorScheme.primary

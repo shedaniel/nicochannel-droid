@@ -84,7 +84,8 @@ class MainActivity : ComponentActivity() {
                                                     (state?.let { "&state=${android.net.Uri.encode(it)}" } ?: "")
                                                 val tokens = pkce.exchange(callback, authorization)
                                                 session.signIn(tokens)
-                                                runCatching { repository.refreshPortal() }
+                                                runCatching { repository.refreshNotifications(force = true) }
+                                                runCatching { repository.refreshPortal(force = true) }
                                             }.onSuccess {
                                                 back()
                                             }.onFailure {
@@ -98,9 +99,9 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     },
-                    playerContent = { contentCode, back ->
+                    playerContent = { contentCode, back, onSettings ->
                         BackHandler(onBack = back)
-                        PlayerScreen(request = PlayerLaunchRequest(contentCode))
+                        PlayerScreen(request = PlayerLaunchRequest(contentCode), onSettings = onSettings)
                     },
                 )
             } else NicoChannelTheme { Surface { CrashFallbackScreen { recreate() } } }
@@ -117,12 +118,12 @@ fun NicoChannelApp(
     networkMonitor: NetworkMonitor,
     telemetry: NetworkTelemetry,
     loginContent: @Composable (onBack: () -> Unit) -> Unit,
-    playerContent: @Composable (contentCode: String, onBack: () -> Unit) -> Unit,
+    playerContent: @Composable (contentCode: String, onBack: () -> Unit, onSettings: () -> Unit) -> Unit,
 ) {
     val home = viewModel { HomeViewModel(repository, networkMonitor) }
     val channels = viewModel { ChannelsViewModel(repository) }
     val search = viewModel { SearchViewModel(repository, networkMonitor) }
-    val prefs = viewModel { SettingsViewModel(settings, session, telemetry) }
+    val prefs = viewModel { SettingsViewModel(settings, session, telemetry, repository) }
     DataBoundary {
         AppShell(home, channels, search, prefs, syncEngine, loginContent, playerContent)
     }
@@ -136,7 +137,7 @@ private fun AppShell(
     prefs: SettingsViewModel,
     syncEngine: SyncEngine,
     loginContent: @Composable (onBack: () -> Unit) -> Unit,
-    playerContent: @Composable (contentCode: String, onBack: () -> Unit) -> Unit,
+    playerContent: @Composable (contentCode: String, onBack: () -> Unit, onSettings: () -> Unit) -> Unit,
 ) {
     val config by prefs.settings.observeData(AppSettings())
     val dark = when (config.themeMode) {
@@ -180,7 +181,7 @@ private fun AppShell(
                     }
                 }
             }
-            LaunchedEffect(Unit) { home.refresh() }
+            LaunchedEffect(Unit) { home.refresh(force = false) }
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val rail = maxWidth >= 600.dp
                 val split = maxWidth >= 840.dp
@@ -208,7 +209,7 @@ private fun AppShell(
                     }
                 }
                 when {
-                    video != null -> playerContent(video!!, back)
+                    video != null -> playerContent(video!!, back) { video = null; select(3) }
                     login -> loginContent(back)
                     else -> Row(Modifier.safeDrawingPadding()) {
                         if (rail) NavigationRail(windowInsets = WindowInsets(0)) {
@@ -272,7 +273,10 @@ private fun AppShell(
                                 }) { page ->
                                 holder.SaveableStateProvider(page.key) {
                                     when (page) {
-                                        Page.Alerts -> NotificationsScreen(notifications) { home.runAction { syncEngine.sync() } }
+                                        Page.Alerts -> {
+                                            LaunchedEffect(Unit) { home.refreshNotifications() }
+                                            NotificationsScreen(notifications) { home.refreshNotifications(force = true) }
+                                        }
                                         is Page.Article -> Row {
                                             if (split) {
                                                 Box(Modifier.weight(.42f)) {

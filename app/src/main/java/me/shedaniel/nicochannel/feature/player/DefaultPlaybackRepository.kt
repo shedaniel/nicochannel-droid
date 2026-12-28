@@ -1,62 +1,75 @@
 package me.shedaniel.nicochannel.feature.player
 
 import android.content.Context
-import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
-import me.shedaniel.nicochannel.core.data.MutationQueue
-import me.shedaniel.nicochannel.core.model.*
-import me.shedaniel.nicochannel.core.network.NicoChannelApiClient
+import me.shedaniel.nicochannel.core.data.LocalFirstNicoChannelRepository
+import me.shedaniel.nicochannel.core.model.PlaybackStream
+import me.shedaniel.nicochannel.core.network.DefaultNicoChannelApiClient
 
 class DefaultPlaybackRepository(
     context: Context,
-    private val api: NicoChannelApiClient,
-    private val queue: MutationQueue,
-    private val updateLocalProgress: (suspend (String, Long) -> Unit)? = null,
+    private val api: DefaultNicoChannelApiClient,
+    private val repository: LocalFirstNicoChannelRepository,
 ) : PlaybackRepository {
     private val progress = context.applicationContext.getSharedPreferences("playback", Context.MODE_PRIVATE)
-    private val pending = MutableStateFlow<Map<String, List<DanmakuComment>>>(emptyMap())
 
-    override suspend fun stream(contentCode: String) = api.playbackStream(contentCode)
+    @Volatile private var playbackAccount = -1L
 
-    override fun comments(contentCode: String, fromMs: Long, toMs: Long): Flow<List<DanmakuComment>> {
-        val remote = flow {
-            val result = api.videoComments(contentCode, fromMs, toMs)
-            val ids = result.mapTo(hashSetOf()) { it.id }
-            pending.update { all ->
-                all + (contentCode to all[contentCode].orEmpty().filterNot { it.id in ids })
-            }
-            emit(result.distinctBy { it.id })
-        }
-        return combine(remote, pending) { received, all ->
-            (received + all[contentCode].orEmpty().filter { it.playbackTimeMs in fromMs..toMs })
-                .distinctBy { it.id }.sortedBy { it.playbackTimeMs }
-        }.distinctUntilChanged().flowOn(Dispatchers.IO)
+    override suspend fun stream(contentCode: String): PlaybackStream {
+        val account = repository.accountGeneration
+        val stream = api.playbackStream(contentCode)
+        check(account == repository.accountGeneration)
+        playbackAccount = account
+        return stream
     }
 
-    override suspend fun postComment(contentCode: String, comment: DanmakuComment) {
-        val optimistic = comment.copy(isSelf = true, isPending = true)
-        pending.update { it + (contentCode to (it[contentCode].orEmpty() + optimistic)) }
-        try {
-            enqueue(contentCode, MutationType.POST_VIDEO_COMMENT, Json.encodeToString(optimistic), comment.id)
-        } catch (failure: Exception) {
-            pending.update { it + (contentCode to (it[contentCode].orEmpty() - optimistic)) }
-            throw failure
-        }
+    override fun comments(
+        contentCode: String, fromMs: Long, toMs: Long, livePosition: (() -> Long)?,
+    ) = observeComments(repository, contentCode, fromMs, toMs, livePosition) {
+        api.liveDanmaku.comments(contentCode)
     }
+
+    override suspend fun postComment(contentCode: String, comment: DanmakuComment) =
+        repository.postVideoComment(contentCode, comment)
 
     fun resumePosition(contentCode: String): Long? =
         progress.getLong(contentCode, -1).takeIf { it >= 0 }
 
     override suspend fun saveProgress(contentCode: String, positionMs: Long) {
+        if (playbackAccount != repository.accountGeneration) return
         progress.edit().putLong(contentCode, positionMs).apply()
-        updateLocalProgress?.invoke(contentCode, positionMs)
-        enqueue(contentCode, MutationType.WATCH_PROGRESS, Json.encodeToString(mapOf("positionMs" to positionMs)))
+        repository.saveWatchProgress(contentCode, positionMs)
     }
-
-    private suspend fun enqueue(
-        code: String, type: MutationType, payload: String, id: String = UUID.randomUUID().toString(),
-    ) = queue.enqueue(PendingMutation(id, id, type, code, payload, System.currentTimeMillis()))
 }
+
+internal fun observeComments(
+    repository: LocalFirstNicoChannelRepository, code: String, from: Long, to: Long,
+    livePosition: (() -> Long)?, socket: () -> Flow<DanmakuComment>,
+): Flow<List<DanmakuComment>> = channelFlow {
+    val window = MutableStateFlow(from..to)
+    launch {
+        window.collectLatest { range ->
+            repository.videoComments(code, range.first, range.last).collect { send(it) }
+        }
+    }
+    if (livePosition != null) launch {
+        // Keep a single socket across window changes. HTTP fills gaps during reconnects.
+        socket().catch { /* History remains available if the server refuses streaming. */ }
+            .collect { repository.receiveComment(code, it) }
+    }
+    do {
+        val range = window.value
+        try {
+            repository.refreshVideoComments(code, range.first, range.last, force = livePosition != null)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            // Keep cached and pending comments visible while history is unavailable.
+        }
+        if (livePosition == null) break
+        delay(5000)
+        val now = livePosition()
+        window.value = (now - 60_000).coerceAtLeast(0)..(now + 5_000)
+    } while (isActive)
+}.distinctUntilChanged()

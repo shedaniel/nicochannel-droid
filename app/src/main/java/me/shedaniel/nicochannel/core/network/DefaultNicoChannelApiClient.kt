@@ -37,11 +37,23 @@ class DefaultNicoChannelApiClient(
     @Volatile private var numericTypes = base.toHttpUrl().host == "api.nicochannel.jp"
     @Volatile private var member: Pair<String, String>? = null
 
-    private fun site(code: String) = sites[code] ?: 1L
+    internal var routes: ContentRoutes? = null
+
+    private suspend fun site(code: String) = sites[code] ?: routes?.videoSite(code) ?: 1L
+    private suspend fun knownArticle(code: String) = articles[code] ?: routes?.articleSummary(code)
+
+    internal fun resetAccount() {
+        member = null
+        sites.clear()
+        articles.clear()
+        videos.clear()
+        templates.clear()
+    }
 
     private suspend fun api(
         path: String, category: TelemetryCategory, site: Long? = null,
         method: String = "GET", payload: JsonObject? = null, key: String? = null,
+        cookies: MutableList<String>? = null,
     ): JsonObject {
         val url = "$base/$path".toHttpUrl()
         suspend fun send(token: String?): JsonObject {
@@ -55,8 +67,8 @@ class DefaultNicoChannelApiClient(
                         cacheControl(CacheControl.Builder().noCache().noStore().build())
                     }
                 }.method(method, payload?.body()).build()
-            return if (method == "GET") requests.execute("$url|$site|$token") { client.json(request) }
-            else client.json(request)
+            return if (method == "GET" && cookies == null) requests.execute("$url|$site|$token") { client.json(request) }
+            else client.json(request, cookies)
         }
         val token = auth?.accessToken()
         try {
@@ -142,21 +154,24 @@ class DefaultNicoChannelApiClient(
     override suspend fun playbackStream(contentCode: String): PlaybackStream {
         val path = "video_pages/$contentCode"
         val id = site(contentCode)
+        val cookies = mutableListOf<String>()
         val domand = if (videos[contentCode]?.videoVendorId == 1) null else try {
-            api("$path/domand_content_access", PLAYBACK_SESSION, id).str("content_url")
+            api("$path/domand_content_access", PLAYBACK_SESSION, id, cookies = cookies).str("content_url")
         } catch (e: ApiException) {
             if (e.status !in setOf(400, 404, 405, 422)) throw e
             null
         }
         val url = domand ?: run {
-            val session = api("$path/session_ids", PLAYBACK_SESSION, id, "POST", buildJsonObject {})
+            val session = api("$path/session_ids", PLAYBACK_SESSION, id, "POST", buildJsonObject {}, cookies = cookies)
             val template = session.str("authenticated_url") ?: templates[contentCode]
             val sid = session.str("session_id")
             if (template != null) template.replace("{session_id}", sid.orEmpty())
             else "https://hls-auth.cloud.stream.co.jp/auth/index.m3u8?session_id=${requireNotNull(sid)}"
         }
         val expiry = url.toHttpUrl().queryParameter("Expires")?.toLongOrNull()?.times(1000)
-        return PlaybackStream(contentCode, url, mapOf("Origin" to ORIGIN, "Referer" to "$ORIGIN/"), expiry)
+        val headers = mutableMapOf("Origin" to ORIGIN, "Referer" to "$ORIGIN/")
+        if (cookies.isNotEmpty()) headers["Cookie"] = cookies.joinToString("; ")
+        return PlaybackStream(contentCode, url, headers, expiry)
     }
 
     private suspend fun commentAccess(code: String): CommentAccess {
@@ -184,7 +199,7 @@ class DefaultNicoChannelApiClient(
     }
 
     override suspend fun article(articleCode: String): ArticleDetail {
-        val known = articles[articleCode]
+        val known = knownArticle(articleCode)
         val site = known?.siteId ?: 1
         val theme = known?.themeRelativeUrl ?: "news"
         val data = api("fanclub_sites/$site/article_themes/$theme/articles/$articleCode", ARTICLES, site).obj("article")
@@ -195,7 +210,7 @@ class DefaultNicoChannelApiClient(
     }
 
     private suspend fun resolveArticle(code: String): ArticleSummary =
-        articles[code]?.takeIf { it.id > 0 } ?: article(code).summary.also {
+        knownArticle(code)?.takeIf { it.id > 0 } ?: article(code).summary.also {
             if (it.id <= 0) throw IOException("Article ID missing")
         }
 
@@ -265,7 +280,7 @@ class DefaultNicoChannelApiClient(
                 if (auth?.accessToken() == null) return
                 try {
                     if (mutation.type == MutationType.LIKE_VIDEO) put("video_pages/$target/likes", site(target))
-                    else put("articles/$target/bookmarks", articles[target]?.siteId ?: 1)
+                    else put("articles/$target/bookmarks", knownArticle(target)?.siteId ?: 1)
                 } catch (e: ApiException) {
                     if (e.status !in setOf(400, 404, 405, 422, 501)) throw e
                 }

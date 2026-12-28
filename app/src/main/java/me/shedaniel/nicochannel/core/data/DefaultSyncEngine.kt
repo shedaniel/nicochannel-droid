@@ -61,6 +61,11 @@ class DefaultSyncEngine(
         }
     }
 
+    internal suspend fun changeAccount(block: suspend () -> Unit) = lock.withLock {
+        block()
+        lastError.value = null
+    }
+
     override suspend fun sync() = lock.withLock {
         if (!online) return@withLock
         val cutoff = clock()

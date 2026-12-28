@@ -134,7 +134,11 @@ class DefaultAuthSessionManager(
     override val isSignedIn = signedIn.asStateFlow()
     @Volatile private var tokens: AuthTokens? = null
     private val restored = CoroutineScope(Dispatchers.IO).async {
-        tokens = store.read()
+        tokens = runCatching { store.read() }.getOrElse {
+            if (it is CancellationException) throw it
+            runCatching { store.clear() }
+            null
+        }
         signedIn.value = tokens != null
     }
 

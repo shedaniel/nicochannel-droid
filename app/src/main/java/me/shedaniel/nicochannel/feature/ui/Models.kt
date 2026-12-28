@@ -29,10 +29,19 @@ class HomeViewModel(val repo: NicoChannelRepository, monitor: NetworkMonitor) : 
     val banners = repo.banners()
     val notifications = repo.notifications()
     val refreshing = MutableStateFlow(false)
-    fun refresh() {
+    init {
+        viewModelScope.launch {
+            connection.map { it != ConnectionState.OFFLINE }.distinctUntilChanged().drop(1)
+                .filter { it }.collect { refresh(force = false) }
+        }
+    }
+
+    fun refreshNotifications(force: Boolean = false) = runAction { repo.refreshNotifications(force) }
+
+    fun refresh(force: Boolean = true) {
         if (!refreshing.compareAndSet(false, true)) return
         runAction {
-            try { repo.refreshPortal() } finally { refreshing.value = false }
+            try { repo.refreshPortal(force) } finally { refreshing.value = false }
         }
     }
 }
@@ -103,7 +112,7 @@ class SearchViewModel(repo: NicoChannelRepository, monitor: NetworkMonitor) : Sc
 }
 
 class SettingsViewModel(private val store: SettingsRepository, val session: AuthSessionManager,
-    val telemetry: NetworkTelemetry) : ScreenModel() {
+    val telemetry: NetworkTelemetry, val repo: NicoChannelRepository) : ScreenModel() {
     val settings = store.settings
     fun update(change: (AppSettings) -> AppSettings) = runAction { store.update(change) }
     fun logout() = runAction { session.signOut() }

@@ -84,7 +84,7 @@ private fun JsonObject.comment(): DanmakuComment? {
         "bottom", "shita" -> DanmakuPosition.BOTTOM
         else -> DanmakuPosition.SCROLL
     }
-    return DanmakuComment(str("id", "message_id") ?: "$date-$time-$text", time, text, date,
+    return DanmakuComment(str("idempotency_key", "id", "message_id") ?: "$date-$time-$text", time, text, date,
         str("user_id"), position, str("color_hex", "color") ?: "#FFFFFF", flag("is_self"))
 }
 

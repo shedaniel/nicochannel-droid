@@ -3,7 +3,8 @@
 package me.shedaniel.nicochannel.feature.ui
 
 import app.cash.turbine.test
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.*
+import me.shedaniel.nicochannel.feature.player.observeVideoDetail
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.test.*
 import me.shedaniel.nicochannel.core.data.*
@@ -20,7 +21,7 @@ private val video = VideoSummary("vod", 1, title = "Studio VOD", durationSeconds
 private val article = ArticleSummary(2, "post", 1, themeRelativeUrl = "", title = "Studio blog",
     isMemberOnly = false, commentCount = 0, categories = emptyList(), isBookmarked = false)
 
-private class FakeRepo : NicoChannelRepository, NetworkMonitor {
+internal class FakeRepo : NicoChannelRepository, NetworkMonitor {
     override val connectionState = MutableStateFlow(ConnectionState.OFFLINE)
     val channelRows = MutableStateFlow(listOf(channel))
     val videoRows = MutableStateFlow(listOf(video))
@@ -42,10 +43,14 @@ private class FakeRepo : NicoChannelRepository, NetworkMonitor {
         calls++
         return emptyResults.copy(videos = listOf(video, video.copy(contentCode = "live", type = ContentType.LIVE)))
     }
-    override suspend fun refreshPortal() { refreshes++ }
-    override suspend fun refreshChannel(siteId: Long) = Unit
-    override suspend fun refreshVideo(contentCode: String) = Unit
-    override suspend fun refreshArticle(articleCode: String) = Unit
+    override suspend fun refreshPortal(force: Boolean) { refreshes++; portalForces += force }
+    val portalForces = mutableListOf<Boolean>()
+    val notificationForces = mutableListOf<Boolean>()
+    override suspend fun refreshNotifications(force: Boolean) { notificationForces += force }
+    override suspend fun clearCache() = Unit
+    override suspend fun refreshChannel(siteId: Long, force: Boolean) = Unit
+    override suspend fun refreshVideo(contentCode: String, force: Boolean) = Unit
+    override suspend fun refreshArticle(articleCode: String, force: Boolean) = Unit
     override suspend fun setFollowing(siteId: Long, following: Boolean) {
         channelRows.update { rows -> rows.map { if (it.id == siteId) it.copy(isFollowing = following) else it } }
     }
@@ -64,6 +69,47 @@ abstract class ModelTest {
 }
 
 class HomeViewModelTest : ModelTest() {
+    @Test fun detailRefreshRunsAlongsideObservationUntilPlayerDetaches() = runTest {
+        val details = MutableStateFlow<VideoDetail?>(null)
+        val requests = mutableListOf<Pair<String, Boolean>>()
+        val repository = object : NicoChannelRepository by FakeRepo() {
+            override fun video(contentCode: String) = details
+            override suspend fun refreshVideo(contentCode: String, force: Boolean) {
+                requests += contentCode to force
+                awaitCancellation()
+            }
+        }
+        val displayed = MutableStateFlow<VideoDetail?>(null)
+        for (force in listOf(false, true)) {
+            val observer = launch { observeVideoDetail(repository, "vod", force, displayed) { fail() } }
+            runCurrent()
+            assertEquals("vod" to force, requests.last())
+            assertEquals(1, details.subscriptionCount.value)
+            details.value = VideoDetail(video, "description", allowComments = true, videoVendorId = 2,
+                commentServerSendFlag = true, audioOnly = false)
+            runCurrent()
+            assertEquals(details.value, displayed.value)
+            observer.cancelAndJoin()
+            assertEquals(0, details.subscriptionCount.value)
+        }
+    }
+
+    @Test fun reconnectRespectsTtlAndExplicitRetriesBypassIt() = runTest {
+        val repo = FakeRepo()
+        val model = HomeViewModel(repo, repo)
+        runCurrent()
+        repo.connectionState.value = ConnectionState.WIFI
+        runCurrent()
+        repo.connectionState.value = ConnectionState.CELLULAR
+        runCurrent()
+        model.refresh()
+        model.refreshNotifications()
+        model.refreshNotifications(force = true)
+        runCurrent()
+        assertEquals(listOf(false, true), repo.portalForces)
+        assertEquals(listOf(false, true), repo.notificationForces)
+    }
+
     @Test fun offlineRowsRemainReactiveAndRefreshIsCoalesced() = runTest {
         val repo = FakeRepo()
         val model = HomeViewModel(repo, repo)
@@ -129,7 +175,7 @@ class SearchViewModelTest : ModelTest() {
     }
 }
 
-private class FakeSettings : SettingsRepository, AuthSessionManager, NetworkTelemetry {
+internal class FakeSettings : SettingsRepository, AuthSessionManager, NetworkTelemetry {
     override val settings = MutableStateFlow(AppSettings())
     override suspend fun update(transform: (AppSettings) -> AppSettings) = settings.update(transform)
     override val isSignedIn = MutableStateFlow(true)
@@ -144,7 +190,7 @@ private class FakeSettings : SettingsRepository, AuthSessionManager, NetworkTele
 class SettingsViewModelTest : ModelTest() {
     @Test fun updatesPreserveUnrelatedSettingsAndLogoutIsReactive() = runTest {
         val fake = FakeSettings()
-        val model = SettingsViewModel(fake, fake, fake)
+        val model = SettingsViewModel(fake, fake, fake, FakeRepo())
         model.settings.test {
             assertEquals(AppSettings(), awaitItem())
             model.update { it.copy(themeMode = ThemeMode.DARK) }.join()
