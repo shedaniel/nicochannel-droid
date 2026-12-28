@@ -7,22 +7,23 @@ import android.net.Uri
 import android.webkit.*
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import me.shedaniel.nicochannel.R
+import me.shedaniel.nicochannel.core.network.REDIRECT
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun AuthWebViewScreen(
     authorizeUrl: String,
-    redirectPrefix: String = "https://nicochannel.jp/auth/callback",
+    redirectPrefix: String = REDIRECT,
     onCodeCaptured: (code: String, state: String?) -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -37,7 +38,7 @@ fun AuthWebViewScreen(
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.login), Modifier.weight(1f).padding(start = 16.dp))
-                IconButton(onCancel) { Icon(Icons.Default.Close, stringResource(R.string.cancel)) }
+                IconButton(onCancel) { Icon(ImageVector.vectorResource(R.drawable.ic_close), stringResource(R.string.cancel)) }
             }
             if (failed) EmptyState(R.string.login_error) { failed = false }
             else {

@@ -57,6 +57,25 @@ class PlayerLayoutTest {
         compose.onNodeWithText("20:00:00").assertIsDisplayed()
     }
 
+    @Test fun homeShowsFollowedChannelsAndReactsToUnfollow() {
+        val repo = FakeRepo()
+        val prefs = FakeSettings()
+        val sync = object : SyncEngine {
+            override val status = MutableStateFlow(SyncStatus.IDLE)
+            override suspend fun sync() = Unit
+        }
+        repo.channelRows.value = repo.channelRows.value.map { it.copy(isFollowing = true) }
+        lateinit var heading: String
+        compose.setContent {
+            heading = stringResource(R.string.followed_channels)
+            NicoChannelApp(repo, prefs, sync, prefs, repo, prefs, loginContent = {}) { _, _, _ -> }
+        }
+        compose.onNodeWithText(heading).assertIsDisplayed()
+        compose.onNode(hasText("Studio") and hasText("S")).assertHasClickAction()
+        repo.channelRows.value = repo.channelRows.value.map { it.copy(isFollowing = false) }
+        compose.onNodeWithText(heading).assertDoesNotExist()
+    }
+
     @Test fun playerSettingsActionOpensSettingsTab() {
         val repo = FakeRepo()
         val prefs = FakeSettings()

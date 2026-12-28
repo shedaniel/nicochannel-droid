@@ -8,18 +8,20 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.pager.*
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -38,7 +40,10 @@ private fun link(url: String): () -> Unit {
 }
 
 @Composable
-internal fun HomeScreen(home: HomeViewModel, model: ChannelsViewModel, play: (String) -> Unit) {
+internal fun HomeScreen(home: HomeViewModel, model: ChannelsViewModel, play: (String) -> Unit, open: (Long) -> Unit) {
+    val channels by model.all.observeData(emptyList())
+    val following = remember(channels) { channels.filter { it.isFollowing }.sortedByDescending { it.isLiveNow } }
+    val names = remember(channels) { channels.associate { it.id to it.name } }
     val videos by home.videos.observeData(emptyList())
     val banners by home.banners.observeData(emptyList())
     val headlines by home.headlines.observeData(emptyList())
@@ -54,8 +59,8 @@ internal fun HomeScreen(home: HomeViewModel, model: ChannelsViewModel, play: (St
             }
             val cardWidth = minOf(340.dp, maxWidth * .78f)
             LazyVerticalGrid(GridCells.Fixed(columns), Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                contentPadding = PaddingValues(if (columns > 1) 20.dp else 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Column {
                         if (banners.isNotEmpty()) {
@@ -75,6 +80,23 @@ internal fun HomeScreen(home: HomeViewModel, model: ChannelsViewModel, play: (St
                                 }
                             }
                         }
+                        if (following.isNotEmpty()) {
+                            Heading(R.string.followed_channels)
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                items(following, key = { it.id }) { channel ->
+                                    Column(Modifier.width(104.dp).clip(MaterialTheme.shapes.medium)
+                                        .clickable { open(channel.id) }.padding(6.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        ChannelAvatar(channel, 60.dp)
+                                        Text(channel.name, style = MaterialTheme.typography.labelMedium,
+                                            maxLines = if (LocalDensity.current.fontScale > 1.3f) Int.MAX_VALUE else 2,
+                                            overflow = TextOverflow.Ellipsis)
+                                        if (channel.isLiveNow) BadgePill(true)
+                                    }
+                                }
+                            }
+                        }
                         if (headlines.isNotEmpty()) {
                             Heading(R.string.headlines)
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -90,7 +112,7 @@ internal fun HomeScreen(home: HomeViewModel, model: ChannelsViewModel, play: (St
                             Heading(R.string.live_now)
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 items(live, key = { it.contentCode }) {
-                                    Box(Modifier.width(cardWidth)) { VideoCard(it, model, play) }
+                                    Box(Modifier.width(cardWidth)) { VideoCard(it, model, play, names[it.siteId]) }
                                 }
                             }
                         }
@@ -99,9 +121,47 @@ internal fun HomeScreen(home: HomeViewModel, model: ChannelsViewModel, play: (St
                             EmptyState(retry = { home.refresh() })
                     }
                 }
-                items(latest, key = { it.contentCode }) { VideoCard(it, model, play) }
+                items(latest, key = { it.contentCode }) { VideoCard(it, model, play, names[it.siteId]) }
             }
         }
+    }
+}
+
+@Composable
+internal fun VideoDirectory(home: HomeViewModel, model: ChannelsViewModel, live: Boolean, play: (String) -> Unit) {
+    val videos by home.videos.observeData(emptyList())
+    val channels by model.all.observeData(emptyList())
+    val names = remember(channels) { channels.associate { it.id to it.name } }
+    val refreshing by home.refreshing.observe()
+    val results = videos.filter { (it.type == ContentType.LIVE || it.isLiveNow) == live }
+        .sortedByDescending { it.isLiveNow }
+    PullToRefreshBox(refreshing, { home.refresh() }, Modifier.fillMaxSize()) {
+        LazyVerticalGrid(GridCells.Adaptive(280.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            item(span = { GridItemSpan(maxLineSpan) }) { Heading(if (live) R.string.lives else R.string.videos) }
+            items(results, key = { it.contentCode }) { VideoCard(it, model, play, names[it.siteId]) }
+            if (results.isEmpty() && !refreshing) item(span = { GridItemSpan(maxLineSpan) }) {
+                EmptyState { home.refresh() }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun Headlines(home: HomeViewModel) {
+    val news by home.headlines.observeData(emptyList())
+    LazyColumn(Modifier.fillMaxSize().wrapContentWidth().widthIn(max = 840.dp).fillMaxWidth(),
+        contentPadding = PaddingValues(20.dp)) {
+        item { Heading(R.string.headlines) }
+        items(news) { headline ->
+            Row(Modifier.fillMaxWidth().clickable(onClick = link(headline.url)).padding(vertical = 18.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(headline.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                Icon(ImageVector.vectorResource(R.drawable.ic_openinnew), null, tint = MaterialTheme.colorScheme.primary)
+            }
+            HorizontalDivider()
+        }
+        if (news.isEmpty()) item { EmptyState { home.refresh() } }
     }
 }
 
@@ -114,7 +174,7 @@ internal fun ChannelsScreen(model: ChannelsViewModel, selected: Long?, open: (Lo
     val tag by model.hashtag.observe()
     val current = selected ?: list.firstOrNull()?.id
     Row {
-        LazyColumn(Modifier.weight(if (split) .4f else 1f).fillMaxHeight(), contentPadding = PaddingValues(12.dp)) {
+        LazyColumn(Modifier.weight(if (split) .35f else 1f).fillMaxHeight(), contentPadding = PaddingValues(12.dp)) {
             item {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     val labels = listOf(R.string.all_items, R.string.following, R.string.live_now)
@@ -122,11 +182,21 @@ internal fun ChannelsScreen(model: ChannelsViewModel, selected: Long?, open: (Lo
                         Choice(stringResource(labels[it.ordinal]), it == filter) { model.filter.value = it }
                     }
                 }
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items((all.flatMap { it.hashtags } + listOfNotNull(tag)).distinct()) { value ->
-                        Choice(stringResource(R.string.tag, value.removePrefix("#")), value == tag) {
-                            model.hashtag.value = value.takeUnless { it == tag }
+                val scroll = rememberLazyListState()
+                Box(Modifier.fillMaxWidth()) {
+                    LazyRow(state = scroll, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items((all.flatMap { it.hashtags } + listOfNotNull(tag)).distinct()) { value ->
+                            Choice(stringResource(R.string.tag, value.removePrefix("#")), value == tag) {
+                                model.hashtag.value = value.takeUnless { it == tag }
+                            }
                         }
+                    }
+                    val edge = MaterialTheme.colorScheme.surface
+                    if (scroll.canScrollForward || scroll.canScrollBackward) {
+                        Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
+                            0f to if (scroll.canScrollBackward) edge else Color.Transparent,
+                            .08f to Color.Transparent, .92f to Color.Transparent,
+                            1f to if (scroll.canScrollForward) edge else Color.Transparent)))
                     }
                 }
             }
@@ -135,7 +205,7 @@ internal fun ChannelsScreen(model: ChannelsViewModel, selected: Long?, open: (Lo
         }
         if (split && current != null) {
             VerticalDivider()
-            Box(Modifier.weight(.6f)) { key(current) { ChannelScreen(current, model, { read(current, it) }, play) } }
+            Box(Modifier.weight(.65f)) { key(current) { ChannelScreen(current, model, { read(current, it) }, play) } }
         }
     }
 }
@@ -151,51 +221,71 @@ internal fun ChannelScreen(id: Long, model: ChannelsViewModel, read: (String) ->
     val retry: () -> Unit = { model.runAction { repo.refreshChannel(id, force = true) } }
     LaunchedEffect(id) { model.runAction { repo.refreshChannel(id) } }
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    var expanded by rememberSaveable { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme.withChannelAccent(detail?.customAccentHex ?: channel?.accentColorHex)
     MaterialTheme(colorScheme = scheme) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (channel != null) item {
-                Surface(shape = MaterialTheme.shapes.extraLarge, color = scheme.primaryContainer,
-                    contentColor = scheme.onPrimaryContainer) {
-                    Column(Modifier.fillMaxWidth().animateContentSize()) {
-                        (channel.coverUrl ?: detail?.banners?.firstOrNull()?.imageUrl)?.let {
-                            Artwork(it, Modifier.fillMaxWidth().aspectRatio(3f))
-                        }
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Artwork(channel.iconUrl, Modifier.size(64.dp).clip(CircleShape))
-                            Text(channel.name, style = MaterialTheme.typography.headlineSmall)
-                            Button(haptic { model.follow(channel) }) {
-                                Icon(if (channel.isFollowing) Icons.Default.Check else Icons.Default.Add, null)
-                                Text(stringResource(if (channel.isFollowing) R.string.following else R.string.follow))
-                            }
-                            if (channel.description.isNotBlank()) {
-                                Text(channel.description, maxLines = if (expanded) Int.MAX_VALUE else 3,
-                                    overflow = TextOverflow.Ellipsis)
-                                TextButton({ expanded = !expanded }) {
-                                    Text(stringResource(if (expanded) R.string.less else R.string.more), color = scheme.onPrimaryContainer)
-                                }
-                            }
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val columns = if (maxWidth >= 536.dp && LocalDensity.current.fontScale <= 1.3f) 2 else 1
+            LazyVerticalGrid(GridCells.Fixed(columns), Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                if (channel != null) item(span = { GridItemSpan(maxLineSpan) }) {
+                    ChannelHeader(channel, detail, model)
+                }
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    PrimaryTabRow(selectedTabIndex = tab) {
+                        listOf(R.string.videos, R.string.lives, R.string.articles).forEachIndexed { i, label ->
+                            Tab(selected = tab == i, onClick = haptic { tab = i }, text = { Text(stringResource(label)) })
                         }
                     }
                 }
-            }
-            item {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.selectableGroup()) {
-                    listOf(R.string.videos, R.string.lives, R.string.articles).forEachIndexed { i, label ->
-                        Choice(stringResource(label), tab == i) { tab = i }
-                    }
+                if (tab == 2) {
+                    items(articles, key = { it.articleCode }) { ArticleRow(it, read) }
+                    if (articles.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { EmptyState(retry = retry) }
+                } else {
+                    val filtered = videos.filter { (it.type == ContentType.LIVE) == (tab == 1) }
+                    items(filtered, key = { it.contentCode }) { VideoCard(it, model, play, channel?.name) }
+                    if (filtered.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { EmptyState(retry = retry) }
                 }
             }
-            if (tab == 2) {
-                items(articles, key = { it.articleCode }) { ArticleRow(it, read) }
-                if (articles.isEmpty()) item { EmptyState(retry = retry) }
-            } else {
-                val filtered = videos.filter { (it.type == ContentType.LIVE) == (tab == 1) }
-                items(filtered, key = { it.contentCode }) { VideoCard(it, model, play) }
-                if (filtered.isEmpty()) item { EmptyState(retry = retry) }
+        }
+    }
+}
+
+@Composable
+private fun ChannelHeader(channel: ChannelSummary, detail: ChannelDetail?, model: ChannelsViewModel) {
+    val scheme = MaterialTheme.colorScheme
+    var expanded by rememberSaveable(channel.id) { mutableStateOf(false) }
+    var overflow by remember(channel.description) { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large)
+        .background(Brush.verticalGradient(listOf(scheme.primaryContainer, scheme.surface)))) {
+        (channel.coverUrl ?: detail?.banners?.firstOrNull()?.imageUrl)?.let {
+            Artwork(it, Modifier.fillMaxWidth().aspectRatio(4f))
+        }
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            val follow: @Composable () -> Unit = {
+                Button(haptic { model.follow(channel) }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)) {
+                    Icon(if (channel.isFollowing) ImageVector.vectorResource(R.drawable.ic_check) else ImageVector.vectorResource(R.drawable.ic_add), null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(stringResource(if (channel.isFollowing) R.string.following else R.string.follow))
+                }
+            }
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val inline = maxWidth >= 420.dp && LocalDensity.current.fontScale <= 1.3f
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        ChannelAvatar(channel, 68.dp, ring = true)
+                        Text(channel.name, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                        if (inline) follow()
+                    }
+                    if (!inline) follow()
+                }
+            }
+            if (channel.description.isNotBlank()) {
+                Text(channel.description, Modifier.animateContentSize(), maxLines = if (expanded) Int.MAX_VALUE else 3,
+                    overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
+                    onTextLayout = { if (!expanded) overflow = it.hasVisualOverflow })
+                if (expanded || overflow) TextButton({ expanded = !expanded }) {
+                    Text(stringResource(if (expanded) R.string.less else R.string.more))
+                }
             }
         }
     }
@@ -207,23 +297,48 @@ internal fun SearchScreen(search: SearchViewModel, model: ChannelsViewModel, ope
     val query by search.query.observe()
     val filter by search.filter.observe()
     val data by search.results.observeData(emptyResults)
-    LazyColumn(Modifier.fillMaxSize().imePadding(), contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item {
-            OutlinedTextField(query, { search.query.value = it }, Modifier.fillMaxWidth(), singleLine = true,
-                label = { Text(stringResource(R.string.search)) }, leadingIcon = { Icon(Icons.Default.Search, null) },
-                shape = MaterialTheme.shapes.extraLarge)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                val labels = listOf(R.string.all_items, R.string.videos, R.string.lives, R.string.articles, R.string.channels)
-                SearchFilter.entries.forEach {
-                    Choice(stringResource(labels[it.ordinal]), filter == it) { search.filter.value = it }
+    val channels by model.all.observeData(emptyList())
+    LazyVerticalGrid(GridCells.Adaptive(300.dp),
+        Modifier.fillMaxSize().wrapContentWidth().widthIn(max = 840.dp).fillMaxWidth().imePadding(),
+        contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Column {
+                OutlinedTextField(query, { search.query.value = it }, Modifier.fillMaxWidth(), singleLine = true,
+                    placeholder = { Text(stringResource(R.string.search_hint)) }, leadingIcon = { Icon(ImageVector.vectorResource(R.drawable.ic_search), null) },
+                    trailingIcon = {
+                        if (query.isNotEmpty()) IconButton({ search.query.value = "" }) {
+                            Icon(ImageVector.vectorResource(R.drawable.ic_clear), stringResource(R.string.clear_query))
+                        }
+                    }, shape = MaterialTheme.shapes.medium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val labels = listOf(R.string.all_items, R.string.videos, R.string.lives, R.string.articles, R.string.channels)
+                    SearchFilter.entries.forEach {
+                        Choice(stringResource(labels[it.ordinal]), filter == it) { search.filter.value = it }
+                    }
+                }
+            }
+        }
+        if (query.isBlank()) item(span = { GridItemSpan(maxLineSpan) }) {
+            val tags = remember(channels) { channels.flatMap { it.hashtags }.distinct().take(16) }
+            Column(Modifier.fillMaxWidth().padding(top = 36.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Icon(ImageVector.vectorResource(R.drawable.ic_search), null, Modifier.size(72.dp)
+                    .background(MaterialTheme.colorScheme.secondaryContainer, CircleShape).padding(16.dp),
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                Text(stringResource(R.string.discovery), style = MaterialTheme.typography.titleLarge)
+                FlowRow(Modifier.widthIn(max = 600.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+                    tags.forEach { tag ->
+                        val keyword = tag.removePrefix("#")
+                        Choice(stringResource(R.string.tag, keyword), false) { search.query.value = keyword }
+                    }
                 }
             }
         }
         items(data.channels) { ChannelRow(it, false, open) }
         items(data.videos) { VideoCard(it, model, play) }
         items(data.articles) { ArticleRow(it, read) }
-        if (query.isNotBlank() && data == emptyResults) item {
+        if (query.isNotBlank() && data == emptyResults) item(span = { GridItemSpan(maxLineSpan) }) {
             EmptyState(R.string.no_results) { search.retry.value++ }
         }
     }
@@ -231,13 +346,13 @@ internal fun SearchScreen(search: SearchViewModel, model: ChannelsViewModel, ope
 
 @Composable
 internal fun NotificationsScreen(items: List<NotificationItem>, retry: () -> Unit) {
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
+    LazyColumn(Modifier.fillMaxSize().wrapContentWidth().widthIn(max = 840.dp).fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
         if (items.isEmpty()) item { EmptyState(R.string.no_notifications, retry) }
         items(items, key = { it.id }) { alert ->
             val click = alert.url?.let { link(it) }
             Column(Modifier.fillMaxWidth().then(if (click == null) Modifier else Modifier.clickable(onClick = click))
                 .padding(vertical = 14.dp)) {
-                if (!alert.isRead) Icon(Icons.Default.Circle, stringResource(R.string.unread),
+                if (!alert.isRead) Icon(ImageVector.vectorResource(R.drawable.ic_circle), stringResource(R.string.unread),
                     Modifier.size(10.dp), tint = MaterialTheme.colorScheme.primary)
                 Text(alert.title, style = MaterialTheme.typography.titleMedium)
                 Text(alert.body)

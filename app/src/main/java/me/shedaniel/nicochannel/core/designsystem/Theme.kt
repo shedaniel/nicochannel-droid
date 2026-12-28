@@ -3,79 +3,84 @@ package me.shedaniel.nicochannel.core.designsystem
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import me.shedaniel.nicochannel.R
 
 internal val LightColors = lightColorScheme(
-    primary = Color(0xFF006C75),
+    primary = Color(0xFF5D54C0),
     onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFF9FF4E6),
-    onPrimaryContainer = Color(0xFF003C35),
-    secondary = Color(0xFF21546A),
+    primaryContainer = Color(0xFFECEAFF),
+    onPrimaryContainer = Color(0xFF322A82),
+    secondary = Color(0xFF50479F),
     onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFC5EAFE),
-    onSecondaryContainer = Color(0xFF142731),
-    tertiary = Color(0xFFA73834),
+    secondaryContainer = Color(0xFFEFEDFF),
+    onSecondaryContainer = Color(0xFF3E358E),
+    tertiary = Color(0xFFBC235C),
     onTertiary = Color(0xFFFFFFFF),
-    tertiaryContainer = Color(0xFFFFDAD4),
-    onTertiaryContainer = Color(0xFF68120E),
-    background = Color(0xFFF7FAFC),
-    onBackground = Color(0xFF142731),
-    surface = Color(0xFFF7FAFC),
-    onSurface = Color(0xFF142731),
-    surfaceVariant = Color(0xFFDAE8E5),
-    onSurfaceVariant = Color(0xFF3A4D50),
-    surfaceBright = Color(0xFFF7FAFC),
-    surfaceDim = Color(0xFFE1DCD6),
+    tertiaryContainer = Color(0xFFFFE2EF),
+    onTertiaryContainer = Color(0xFF730A35),
+    background = Color(0xFFFFFFFF),
+    onBackground = Color(0xFF111111),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF111111),
+    surfaceVariant = Color(0xFFEFF0F4),
+    onSurfaceVariant = Color(0xFF5E6070),
+    surfaceBright = Color(0xFFFFFFFF),
+    surfaceDim = Color(0xFFEFF0F4),
     surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFF0F5F8),
-    surfaceContainer = Color(0xFFEAF0F4),
-    surfaceContainerHigh = Color(0xFFE3EBF0),
-    surfaceContainerHighest = Color(0xFFDCE5EA),
-    outline = Color(0xFF65797C),
-    outlineVariant = Color(0xFFBCCDCB),
-    inverseSurface = Color(0xFF193740),
-    inverseOnSurface = Color(0xFFE3EFF2),
-    inversePrimary = Color(0xFF4BE4E5),
-    surfaceTint = Color(0xFF006C75),
+    surfaceContainerLow = Color(0xFFF7F8FD),
+    surfaceContainer = Color(0xFFF7F8FD),
+    surfaceContainerHigh = Color(0xFFEFF0F4),
+    surfaceContainerHighest = Color(0xFFECEAFF),
+    outline = Color(0xFF767685),
+    outlineVariant = Color(0xFFE2E4EC),
+    inverseSurface = Color(0xFF161619),
+    inverseOnSurface = Color(0xFFF7F8FD),
+    inversePrimary = Color(0xFFA69EFF),
+    surfaceTint = Color(0xFF5D54C0),
 )
 
 internal val DarkColors = darkColorScheme(
-    primary = Color(0xFF4BE4E5),
-    onPrimary = Color(0xFF003730),
-    primaryContainer = Color(0xFF005048),
-    onPrimaryContainer = Color(0xFFA1F6E7),
-    secondary = Color(0xFF9ED0E8),
-    onSecondary = Color(0xFF003546),
-    secondaryContainer = Color(0xFF144C60),
-    onSecondaryContainer = Color(0xFFC5EAFE),
-    tertiary = Color(0xFFFFABA1),
-    onTertiary = Color(0xFF650C11),
-    tertiaryContainer = Color(0xFF882723),
-    onTertiaryContainer = Color(0xFFFFDAD4),
-    background = Color(0xFF10161D),
-    onBackground = Color(0xFFE3EFF2),
-    surface = Color(0xFF10161D),
-    onSurface = Color(0xFFE3EFF2),
-    surfaceVariant = Color(0xFF374B50),
-    onSurfaceVariant = Color(0xFFB9CCCF),
-    surfaceBright = Color(0xFF354549),
-    surfaceDim = Color(0xFF10161D),
-    surfaceContainerLowest = Color(0xFF091418),
-    surfaceContainerLow = Color(0xFF151D26),
-    surfaceContainer = Color(0xFF19232E),
-    surfaceContainerHigh = Color(0xFF222F3C),
-    surfaceContainerHighest = Color(0xFF2D3C49),
-    outline = Color(0xFF899C9F),
-    outlineVariant = Color(0xFF3A4D50),
-    inverseSurface = Color(0xFFE3EFF2),
-    inverseOnSurface = Color(0xFF193740),
-    inversePrimary = Color(0xFF006C75),
-    surfaceTint = Color(0xFF4BE4E5),
+    primary = Color(0xFFA69EFF),
+    onPrimary = Color(0xFF1E1863),
+    primaryContainer = Color(0xFF37308F),
+    onPrimaryContainer = Color(0xFFEAE8FF),
+    secondary = Color(0xFFC2BCFF),
+    onSecondary = Color(0xFF231E58),
+    secondaryContainer = Color(0xFF322D59),
+    onSecondaryContainer = Color(0xFFEAE8FF),
+    tertiary = Color(0xFFFF95C6),
+    onTertiary = Color(0xFF60002D),
+    tertiaryContainer = Color(0xFF6F1743),
+    onTertiaryContainer = Color(0xFFFFE2EF),
+    background = Color(0xFF111116),
+    onBackground = Color(0xFFF3F4F8),
+    surface = Color(0xFF111116),
+    onSurface = Color(0xFFF3F4F8),
+    surfaceVariant = Color(0xFF262635),
+    onSurfaceVariant = Color(0xFFA5A7B8),
+    surfaceBright = Color(0xFF30303C),
+    surfaceDim = Color(0xFF111116),
+    surfaceContainerLowest = Color(0xFF111116),
+    surfaceContainerLow = Color(0xFF181820),
+    surfaceContainer = Color(0xFF1E1E29),
+    surfaceContainerHigh = Color(0xFF262635),
+    surfaceContainerHighest = Color(0xFF302D49),
+    outline = Color(0xFF9394A5),
+    outlineVariant = Color(0xFF2E2E3F),
+    inverseSurface = Color(0xFFF3F4F8),
+    inverseOnSurface = Color(0xFF161619),
+    inversePrimary = Color(0xFF5D54C0),
+    surfaceTint = Color(0xFFA69EFF),
 )
 
 val LiveRed = Color(0xFFC20D40)
@@ -100,6 +105,31 @@ fun ColorScheme.withChannelAccent(hex: String?): ColorScheme {
         secondaryContainer = tint, onSecondaryContainer = ink)
 }
 
+private val lineSeed = FontFamily(
+    Font(R.font.line_seed_jp_regular, FontWeight.Normal),
+    Font(R.font.line_seed_jp_bold, FontWeight.Bold),
+)
+
+private val typography = Typography().run {
+    copy(
+        displayLarge = displayLarge.copy(fontFamily = lineSeed),
+        displayMedium = displayMedium.copy(fontFamily = lineSeed),
+        displaySmall = displaySmall.copy(fontFamily = lineSeed),
+        headlineLarge = headlineLarge.copy(fontFamily = lineSeed, fontWeight = FontWeight.Bold),
+        headlineMedium = headlineMedium.copy(fontFamily = lineSeed, fontWeight = FontWeight.Bold),
+        headlineSmall = headlineSmall.copy(fontFamily = lineSeed, fontWeight = FontWeight.Bold),
+        titleLarge = titleLarge.copy(fontFamily = lineSeed, fontWeight = FontWeight.Bold),
+        titleMedium = titleMedium.copy(fontFamily = lineSeed, fontWeight = FontWeight.Bold),
+        titleSmall = titleSmall.copy(fontFamily = lineSeed, fontWeight = FontWeight.Bold),
+        bodyLarge = bodyLarge.copy(fontFamily = lineSeed),
+        bodyMedium = bodyMedium.copy(fontFamily = lineSeed),
+        bodySmall = bodySmall.copy(fontFamily = lineSeed),
+        labelLarge = labelLarge.copy(fontFamily = lineSeed),
+        labelMedium = labelMedium.copy(fontFamily = lineSeed),
+        labelSmall = labelSmall.copy(fontFamily = lineSeed),
+    )
+}
+
 @Composable
 fun NicoChannelTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
@@ -107,5 +137,5 @@ fun NicoChannelTheme(
     content: @Composable () -> Unit,
 ) {
     val colors = if (darkTheme) DarkColors else LightColors
-    MaterialTheme(colorScheme = colors.withChannelAccent(channelAccentHex), content = content)
+    MaterialTheme(colorScheme = colors.withChannelAccent(channelAccentHex), typography = typography, content = content)
 }

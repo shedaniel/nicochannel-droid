@@ -7,28 +7,29 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import me.shedaniel.nicochannel.R
 import me.shedaniel.nicochannel.core.designsystem.*
 import me.shedaniel.nicochannel.core.model.*
+import me.shedaniel.nicochannel.feature.player.formatTime
 
 @Composable
 internal fun haptic(action: () -> Unit): () -> Unit {
@@ -59,21 +60,18 @@ fun SyncStatusDot(status: SyncStatus, onSync: () -> Unit) {
     }) {
         if (status == SyncStatus.SYNCING) {
             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-        } else Canvas(Modifier.size(16.dp)) {
-            val w = size.width
-            when (status) {
-                SyncStatus.IDLE -> drawCircle(palette.primary, w * .36f)
-                SyncStatus.OFFLINE -> drawCircle(palette.onSurfaceVariant, w * .4f, style = Stroke(2.dp.toPx()))
-                SyncStatus.PENDING_UPLOADS -> {
-                    drawPath(Path().apply {
-                        moveTo(w/2, 0f); lineTo(w, w/2); lineTo(w/2, w); lineTo(0f, w/2); close()
-                    }, pendingColor(palette.surface))
-                    drawCircle(Color.Black, w * .1f)
-                }
-                else -> drawPath(Path().apply {
-                    moveTo(w/2, 0f); lineTo(w, w); lineTo(0f, w); close()
-                }, palette.error)
+        } else {
+            val icon = when (status) {
+                SyncStatus.OFFLINE -> R.drawable.ic_cloudoff
+                SyncStatus.ERROR -> R.drawable.ic_syncerror
+                else -> R.drawable.ic_sync
             }
+            val tint = when (status) {
+                SyncStatus.ERROR -> palette.error
+                SyncStatus.PENDING_UPLOADS -> pendingColor(palette.surface)
+                else -> palette.onSurfaceVariant
+            }
+            Icon(ImageVector.vectorResource(icon), null, Modifier.size(21.dp), tint = tint)
         }
     }
 }
@@ -88,7 +86,7 @@ fun CrashFallbackScreen(onRetry: () -> Unit) {
 @Composable
 internal fun EmptyState(label: Int = R.string.empty, retry: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Icon(Icons.Default.CloudOff, null, tint = MaterialTheme.colorScheme.outline)
+        Icon(ImageVector.vectorResource(R.drawable.ic_cloudoff), null, tint = MaterialTheme.colorScheme.outline)
         Text(stringResource(label), Modifier.padding(vertical = 8.dp))
         TextButton(onClick = retry) { Text(stringResource(R.string.retry)) }
     }
@@ -96,30 +94,33 @@ internal fun EmptyState(label: Int = R.string.empty, retry: () -> Unit) {
 
 @Composable
 internal fun Heading(label: Int) {
-    Text(stringResource(label), Modifier.padding(top = 16.dp, bottom = 8.dp),
+    Text(stringResource(label), Modifier.padding(top = 8.dp, bottom = 4.dp), fontWeight = FontWeight.Bold,
         style = MaterialTheme.typography.titleLarge)
 }
 
 @Composable
 internal fun Choice(label: String, selected: Boolean, select: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val fill by animateColorAsState(if (selected) colors.secondaryContainer else Color.Transparent)
-    FilterChip(selected, haptic(select), label = { Text(label) },
-        colors = FilterChipDefaults.filterChipColors(containerColor = fill, selectedContainerColor = fill))
+    Surface(haptic(select), shape = RoundedCornerShape(7.dp),
+        color = if (selected) colors.primary else colors.surfaceContainerHigh,
+        contentColor = if (selected) colors.onPrimary else colors.onSurface,
+        modifier = Modifier.semantics { this.selected = selected }) {
+        Text(label, Modifier.padding(horizontal = 14.dp, vertical = 8.dp), style = MaterialTheme.typography.labelLarge)
+    }
 }
 
 @Composable
-internal fun BadgePill(live: Boolean) {
+internal fun BadgePill(live: Boolean, preview: Boolean = false) {
     Surface(color = if (live) LiveRed else MemberAmber,
-        contentColor = if (live) Color.White else Color.Black, shape = CircleShape) {
+        contentColor = if (live) Color.White else Color.Black, shape = RoundedCornerShape(6.dp)) {
         Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             if (live) {
                 val pulse by rememberInfiniteTransition().animateFloat(.4f, 1f,
                     infiniteRepeatable(tween(750), RepeatMode.Reverse))
                 Box(Modifier.size(7.dp).background(Color.White.copy(alpha = pulse), CircleShape))
-            } else Icon(Icons.Default.Lock, null, Modifier.size(14.dp))
-            Text(stringResource(if (live) R.string.live else R.string.member),
+            } else Icon(ImageVector.vectorResource(R.drawable.ic_lock), null, Modifier.size(14.dp))
+            Text(stringResource(if (live) R.string.live else if (preview) R.string.preview else R.string.member),
                 style = MaterialTheme.typography.labelMedium)
         }
     }
@@ -132,42 +133,81 @@ internal fun Artwork(url: String?, modifier: Modifier) {
 }
 
 @Composable
-internal fun VideoCard(video: VideoSummary, model: ChannelsViewModel, play: (String) -> Unit) {
-    Card(onClick = { play(video.contentCode) }, modifier = Modifier.fillMaxWidth()) {
-        Box {
-            Artwork(video.thumbnailUrl, Modifier.fillMaxWidth().aspectRatio(16f/9))
+internal fun cardBorder() = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+
+@Composable
+internal fun cardColors() = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+
+@Composable
+internal fun VideoCard(video: VideoSummary, model: ChannelsViewModel, play: (String) -> Unit, channelName: String? = null) {
+    val large = LocalDensity.current.fontScale > 1.3f
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { play(video.contentCode) }) {
+        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
+            AsyncImage(video.thumbnailUrl, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+            FlowRow(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                if (video.isLiveNow) BadgePill(true) else Spacer(Modifier.width(0.dp))
+                if (video.isMemberOnly) BadgePill(false, video.hasFreePreview)
+            }
+            if (!video.isLiveNow && video.durationSeconds > 0) {
+                Text(formatTime(video.durationSeconds * 1000), Modifier.align(Alignment.BottomEnd)
+                    .padding(8.dp).background(Color.Black.copy(alpha = .75f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                    color = Color.White, style = MaterialTheme.typography.labelMedium)
+            }
             if (video.resumePositionMs > 0 && video.durationSeconds > 0) {
                 LinearProgressIndicator(progress = {
                     (video.resumePositionMs / (1000f * video.durationSeconds)).coerceIn(0f, 1f)
                 }, modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter))
             }
         }
-        Row(Modifier.padding(12.dp)) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (video.isLiveNow) BadgePill(true)
-                    if (video.isMemberOnly) BadgePill(false)
-                }
-                Text(video.title, style = MaterialTheme.typography.titleMedium)
-                video.siteName?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            }
+        Text(video.title, Modifier.padding(start = 2.dp, end = 2.dp, top = 9.dp), fontWeight = FontWeight.Bold,
+            minLines = if (large) 1 else 2, maxLines = if (large) Int.MAX_VALUE else 2,
+            overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+        Row(Modifier.padding(start = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text((video.siteName ?: channelName).orEmpty(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = if (large) Int.MAX_VALUE else 1,
+                overflow = TextOverflow.Ellipsis)
             IconButton(haptic { model.like(video) }) {
-                Icon(if (video.isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                    stringResource(if (video.isLiked) R.string.unlike else R.string.like),
-                    tint = if (video.isLiked) MaterialTheme.colorScheme.tertiary else LocalContentColor.current)
+                Icon(if (video.isLiked) ImageVector.vectorResource(R.drawable.ic_favorite) else ImageVector.vectorResource(R.drawable.ic_favoriteborder),
+                    stringResource(if (video.isLiked) R.string.unlike else R.string.like), Modifier.size(20.dp),
+                    tint = if (video.isLiked) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
 }
 
 @Composable
+internal fun ChannelAvatar(channel: ChannelSummary, size: Dp, ring: Boolean = false) {
+    Avatar(channel.name, channel.iconUrl, channel.accentColorHex, size, ring)
+}
+
+@Composable
+private fun Avatar(title: String, url: String?, accent: String?, size: Dp, ring: Boolean = false) {
+    val palette = MaterialTheme.colorScheme.withChannelAccent(accent)
+    val frame = if (ring) Modifier.border(3.dp, palette.surfaceContainer, CircleShape) else Modifier
+    Box(Modifier.size(size).then(frame).clip(CircleShape).background(palette.primaryContainer),
+        contentAlignment = Alignment.Center) {
+        val name = title.trim()
+        var loaded by remember(url) { mutableStateOf(false) }
+        if (!loaded && name.isNotEmpty()) {
+            Text(name.substring(0, name.offsetByCodePoints(0, 1)), color = palette.onPrimaryContainer,
+                style = MaterialTheme.typography.titleLarge, maxLines = 1)
+        }
+        url?.let {
+            AsyncImage(it, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop,
+                onSuccess = { loaded = true }, onError = { loaded = false })
+        }
+    }
+}
+
+@Composable
 internal fun ChannelRow(channel: ChannelSummary, selected: Boolean, open: (Long) -> Unit) {
-    val color by animateColorAsState(if (selected) MaterialTheme.colorScheme.secondaryContainer
+    val color by animateColorAsState(if (selected) MaterialTheme.colorScheme.surfaceContainerHighest
         else MaterialTheme.colorScheme.surface)
-    Surface({ open(channel.id) }, shape = MaterialTheme.shapes.large, color = color) {
-        Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically,
+    Surface({ open(channel.id) }, shape = RoundedCornerShape(12.dp), color = color) {
+        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Artwork(channel.iconUrl, Modifier.size(52.dp).clip(CircleShape))
+            ChannelAvatar(channel, 48.dp)
             Column(Modifier.weight(1f)) {
                 Text(channel.name, style = MaterialTheme.typography.titleMedium)
                 if (channel.isLiveNow) BadgePill(true)
@@ -180,12 +220,50 @@ internal fun ChannelRow(channel: ChannelSummary, selected: Boolean, open: (Long)
 
 @Composable
 internal fun ArticleRow(article: ArticleSummary, open: (String) -> Unit) {
-    Card({ open(article.articleCode) }, Modifier.fillMaxWidth()) {
+    Card({ open(article.articleCode) }, Modifier.fillMaxWidth(), colors = cardColors(), border = cardBorder()) {
         if (article.thumbnailUrl != null) Artwork(article.thumbnailUrl, Modifier.fillMaxWidth().aspectRatio(2.4f))
         Column(Modifier.padding(14.dp)) {
             if (article.isMemberOnly) BadgePill(false)
             Text(article.title, style = MaterialTheme.typography.titleMedium)
             article.excerpt?.let { Text(it, maxLines = 3, overflow = TextOverflow.Ellipsis) }
+        }
+    }
+}
+
+@Composable
+internal fun PlayerChannelRow(video: VideoSummary, model: ChannelsViewModel, open: () -> Unit) {
+    val channels by model.all.observeData(emptyList())
+    val channel = channels.find { it.id == video.siteId }
+    val name = channel?.name ?: video.siteName.orEmpty()
+    val actions: @Composable () -> Unit = {
+        if (channel != null) {
+            Button(haptic { model.follow(channel) }, shape = MaterialTheme.shapes.small,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)) {
+                Icon(ImageVector.vectorResource(if (channel.isFollowing) R.drawable.ic_check else R.drawable.ic_add),
+                    null, Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(stringResource(if (channel.isFollowing) R.string.following else R.string.follow))
+            }
+        }
+        IconButton(haptic { model.like(video) }) {
+            Icon(ImageVector.vectorResource(if (video.isLiked) R.drawable.ic_favorite else R.drawable.ic_favoriteborder),
+                stringResource(if (video.isLiked) R.string.unlike else R.string.like),
+                tint = if (video.isLiked) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface)
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+        val inline = maxWidth >= 420.dp && LocalDensity.current.fontScale <= 1.3f
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.weight(1f).clip(MaterialTheme.shapes.small).clickable(onClick = open),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Avatar(name, channel?.iconUrl, channel?.accentColorHex, 48.dp)
+                    Text(name.ifBlank { stringResource(R.string.channels) }, Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleMedium)
+                }
+                if (inline) actions()
+            }
+            if (!inline) FlowRow(verticalArrangement = Arrangement.Center) { actions() }
         }
     }
 }

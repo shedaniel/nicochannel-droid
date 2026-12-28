@@ -44,7 +44,7 @@
     <string name="system_theme">システム</string>
     <string name="light">ライト</string>
     <string name="dark">ダーク</string>
-    <string name="quality">再生画質</string>
+    <string name="quality">再生画質・通信</string>
     <string name="wifi">Wi-Fi</string>
     <string name="cellular">モバイル通信</string>
     <string name="auto_quality">自動</string>
@@ -56,7 +56,7 @@
     <string name="opacity">透明度</string>
     <string name="speed">速度</string>
     <string name="font_size">文字サイズ</string>
-    <string name="playback">再生</string>
+    <string name="playback">再生・キャッシュ</string>
     <string name="background_audio">バックグラウンド再生</string>
     <string name="default_speed">デフォルト再生速度</string>
     <string name="factor">%1$.2f倍</string>
@@ -66,7 +66,7 @@
     <string name="logout">ログアウト</string>
     <string name="clear_cache">キャッシュを削除</string>
     <string name="cache_cleared">キャッシュを削除しました</string>
-    <string name="network_usage">通信量</string>
+    <string name="network_usage">通信量テレメトリ</string>
     <string name="usage">%1$d件 ・ %2$d バイト</string>
     <string name="total">合計</string>
     <string name="reset">リセット</string>
@@ -112,4 +112,15 @@
     <string name="player_detail_error">動画情報を読み込めませんでした</string>
     <string name="player_hours">%1$d:%2$02d:%3$02d</string>
     <string name="player_minutes">%1$d:%2$02d</string>
+    <string name="discovery">気になるキーワードで探そう</string>
+    <string name="no_comments">まだコメントがありません</string>
+    <string name="preview">一部無料</string>
+    <string name="followed_channels">フォロー中のチャンネル</string>
+    <string name="expand_video">プレーヤーを開く</string>
+    <string name="close_video">再生を終了</string>
+    <string name="site_directory">サイト一覧</string>
+    <string name="search_hint">キーワード・動画URLで検索</string>
+    <string name="clear_query">検索ワードを消去</string>
+    <string name="seek_comment">%1$s から再生</string>
+    <string name="empty_range">この時間帯のコメントはありません</string>
 </resources>

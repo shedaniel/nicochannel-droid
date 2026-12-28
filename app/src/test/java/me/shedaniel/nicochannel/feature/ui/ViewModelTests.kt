@@ -88,7 +88,7 @@ class HomeViewModelTest : ModelTest() {
             details.value = VideoDetail(video, "description", allowComments = true, videoVendorId = 2,
                 commentServerSendFlag = true, audioOnly = false)
             runCurrent()
-            assertEquals(details.value, displayed.value)
+            assertEquals(details.value?.copy(summary = video.copy(siteName = "Studio")), displayed.value)
             observer.cancelAndJoin()
             assertEquals(0, details.subscriptionCount.value)
         }

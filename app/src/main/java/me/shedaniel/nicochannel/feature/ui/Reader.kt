@@ -6,15 +6,15 @@ import android.graphics.Typeface
 import android.text.style.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.style.TextDecoration
@@ -87,7 +87,7 @@ internal fun ReaderScreen(code: String, model: ChannelsViewModel) {
     }
     var draft by rememberSaveable(code) { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
-    LazyColumn(Modifier.fillMaxSize().imePadding(), contentPadding = PaddingValues(20.dp),
+    LazyColumn(Modifier.fillMaxSize().wrapContentWidth().widthIn(max = 760.dp).fillMaxWidth().imePadding(), contentPadding = PaddingValues(20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             Text(summary.title, style = MaterialTheme.typography.headlineSmall)
@@ -95,7 +95,7 @@ internal fun ReaderScreen(code: String, model: ChannelsViewModel) {
                 if (summary.isMemberOnly) BadgePill(false)
                 summary.siteName?.let { Text(it) }
                 IconButton(haptic { model.bookmark(summary) }) {
-                    Icon(if (summary.isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                    Icon(if (summary.isBookmarked) ImageVector.vectorResource(R.drawable.ic_bookmark) else ImageVector.vectorResource(R.drawable.ic_bookmarkborder),
                         stringResource(if (summary.isBookmarked) R.string.remove_bookmark else R.string.bookmark))
                 }
             }
@@ -128,7 +128,7 @@ internal fun ReaderScreen(code: String, model: ChannelsViewModel) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(it.authorName, style = MaterialTheme.typography.titleSmall)
                     Text(it.createdAt, style = MaterialTheme.typography.labelSmall)
-                    if (it.isPending) Icon(Icons.Default.Schedule, stringResource(R.string.pending))
+                    if (it.isPending) Icon(ImageVector.vectorResource(R.drawable.ic_schedule), stringResource(R.string.pending))
                 }
                 Text(it.body)
             }

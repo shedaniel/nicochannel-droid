@@ -7,6 +7,7 @@ import me.shedaniel.nicochannel.core.model.*
 import me.shedaniel.nicochannel.core.model.TelemetryCategory.*
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
@@ -88,9 +89,23 @@ class DefaultNicoChannelApiClient(
             it.str("url", "link_url").orEmpty(), it.str("published_at"))
     }
 
-    override suspend fun channels(page: Int) =
-        api("$GROUP/all_fanclub_sites?per_page=24&page=$page", CHANNEL)
-            .rows("nfc_fanclub_sites").map { it.channelSummary() }
+    override suspend fun channels(page: Int): List<ChannelSummary> {
+        // Follows are attached to individual directory entries, including those past page one.
+        val includeFollows = page == 1 && auth?.isSignedIn?.value == true
+        val size = if (includeFollows) 100 else 24
+        suspend fun directory(index: Int) =
+            api("$GROUP/all_fanclub_sites?per_page=$size&page=$index", CHANNEL)
+        val first = directory(page)
+        val rows = first.rows("nfc_fanclub_sites").toMutableList()
+        val total = first.obj("nfc_fanclub_sites").num("total") ?: rows.size.toLong()
+        var index = page
+        while (includeFollows && index * size < total) {
+            val next = directory(++index).rows("nfc_fanclub_sites")
+            if (next.isEmpty()) break
+            rows.addAll(next)
+        }
+        return rows.map { it.channelSummary() }.distinctBy { it.id }
+    }
 
     override suspend fun channel(siteId: Long) =
         api("fanclub_sites/$siteId/page_base_info", CHANNEL, siteId).obj("fanclub_site").channelDetail(siteId)
@@ -225,6 +240,19 @@ class DefaultNicoChannelApiClient(
     }
 
     override suspend fun search(query: String, page: Int): SearchResults = coroutineScope {
+        val link = query.toHttpUrlOrNull()
+        if (link != null && link.scheme == "https" && link.host == "nicochannel.jp") {
+            val parts = link.pathSegments
+            if (parts.size == 3 && parts[1] == "video" && parts[2].matches(Regex("[A-Za-z0-9_-]+"))) {
+                val channel = api("content_providers/channels", SEARCH).rows("content_providers")
+                    .find { it.str("domain")?.trimEnd('/') == "$ORIGIN/${parts[0]}" }?.obj("fanclub_site")
+                val id = channel?.num("id") ?: return@coroutineScope SearchResults(emptyList(), emptyList(), emptyList())
+                val code = parts[2]
+                sites[code] = id
+                val summary = video(code).summary.copy(siteName = channel.str("fanclub_site_name"))
+                return@coroutineScope SearchResults(emptyList(), listOf(summary), emptyList())
+            }
+        }
         val keyword = base.toHttpUrl().newBuilder().addQueryParameter("keyword", query).build().encodedQuery!!.substringAfter('=')
         val channels = async {
             api("$GROUP/all_fanclub_sites?keyword=$keyword&page=$page&per_page=20", SEARCH)

@@ -1,6 +1,7 @@
 package me.shedaniel.nicochannel.feature.player
 
 import android.app.PictureInPictureParams
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Rational
@@ -19,7 +20,8 @@ class PipHelper(private val activity: ComponentActivity) {
         if (Build.VERSION.SDK_INT >= 31) setAutoEnterEnabled(auto)
     }.build()
 
-    fun enter() = supported && activity.enterPictureInPictureMode(params(true))
+    fun enter() = supported && !activity.isInPictureInPictureMode &&
+        activity.enterPictureInPictureMode(params(false))
 
     @Composable
     fun observe(playing: Boolean, fullscreen: Boolean): Boolean {
@@ -32,18 +34,28 @@ class PipHelper(private val activity: ComponentActivity) {
                 if (supported && Build.VERSION.SDK_INT >= 31) activity.setPictureInPictureParams(params(false))
             }
         }
-        LaunchedEffect(playing) {
+        DisposableEffect(playing, pip) {
+            val onLeave = Runnable { if (playing && !pip) enter() }
+            if (supported && Build.VERSION.SDK_INT < 31) activity.addOnUserLeaveHintListener(onLeave)
+            onDispose {
+                if (supported && Build.VERSION.SDK_INT < 31) activity.removeOnUserLeaveHintListener(onLeave)
+            }
+        }
+        LaunchedEffect(playing, pip) {
             if (supported && Build.VERSION.SDK_INT >= 31) activity.setPictureInPictureParams(params(playing))
         }
         DisposableEffect(fullscreen, pip) {
             val bars = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
             val old = bars.systemBarsBehavior
+            val orientation = activity.requestedOrientation
             if (fullscreen && !pip) {
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 bars.hide(WindowInsetsCompat.Type.systemBars())
             }
             onDispose {
                 if (fullscreen && !pip) {
+                    activity.requestedOrientation = orientation
                     bars.systemBarsBehavior = old
                     bars.show(WindowInsetsCompat.Type.systemBars())
                 }

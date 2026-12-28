@@ -39,6 +39,7 @@ class PlayerController(private val context: Context, private val container: AppC
     private var request: PlayerLaunchRequest? = null
     private var sessionJob: Job? = null
     private var load: Job? = null
+    private var previewSource: (() -> HlsMediaSource)? = null
     private var visible = true
     private var allowedOnce = false
     private var resumeAfterGuard = true
@@ -50,7 +51,7 @@ class PlayerController(private val context: Context, private val container: AppC
         scope.launch {
             while (true) {
                 delay(250)
-                if (player.isPlaying) snapshot()
+                if (player.isPlaying || player.isLoading) snapshot()
             }
         }
         scope.launch {
@@ -68,6 +69,7 @@ class PlayerController(private val context: Context, private val container: AppC
         save()
         player.stop()
         player.clearMediaItems()
+        previewSource = null
         request = next
         allowedOnce = false
         guardedPosition = null
@@ -128,7 +130,9 @@ class PlayerController(private val context: Context, private val container: AppC
                 val http = DefaultHttpDataSource.Factory().setDefaultRequestProperties(stream.headers)
                 val item = MediaItem.Builder().setMediaId(next.contentCode).setUri(stream.hlsUrl)
                     .setMimeType(MimeTypes.APPLICATION_M3U8).build()
-                val source = HlsMediaSource.Factory(http).createMediaSource(item)
+                val createSource = { HlsMediaSource.Factory(http).createMediaSource(item) }
+                previewSource = createSource
+                val source = createSource()
                 val start = guardedPosition ?: next.startPositionMs ?: (repo as? DefaultPlaybackRepository)?.resumePosition(next.contentCode)
                 if (start != null && start > 0) player.setMediaSource(source, start)
                 else player.setMediaSource(source)
@@ -148,6 +152,20 @@ class PlayerController(private val context: Context, private val container: AppC
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setMaxVideoSize(width, height).setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly).build()
         ui.update { it.copy(quality = value, audioOnly = audioOnly) }
+    }
+
+    // A paused, low-resolution decoder leaves the active player and audio clock untouched.
+    fun preview(position: Long): ExoPlayer? {
+        if (network != ConnectionState.WIFI || ui.value.audioOnly || ui.value.confirmation) return null
+        val source = previewSource?.invoke() ?: return null
+        return ExoPlayer.Builder(context).build().apply {
+            volume = 0f
+            trackSelectionParameters = trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).setForceLowestBitrate(true).build()
+            setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
+            setMediaSource(source, position)
+            prepare()
+        }
     }
 
     fun speed(value: Float) {
@@ -200,6 +218,7 @@ class PlayerController(private val context: Context, private val container: AppC
     private fun snapshot() {
         ui.update { it.copy(player = it.player.copy(
             positionMs = player.currentPosition.coerceAtLeast(0),
+            bufferedPositionMs = player.bufferedPosition.coerceAtLeast(0),
             durationMs = player.duration.takeIf { d -> d > 0 },
             isPlaying = player.isPlaying,
             isBuffering = player.playbackState == Player.STATE_BUFFERING,

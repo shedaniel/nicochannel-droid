@@ -64,20 +64,32 @@ internal fun Adjustment(label: Int, value: Float, range: ClosedFloatingPointRang
     })
 }
 
+private fun LazyListScope.section(title: Int, content: @Composable ColumnScope.() -> Unit) {
+    item(key = title) {
+        Card(Modifier.fillMaxWidth(), colors = cardColors(), border = cardBorder(), shape = MaterialTheme.shapes.large) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(title), style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary)
+                content()
+            }
+        }
+    }
+}
+
 @Composable
 internal fun SettingsScreen(model: SettingsViewModel, config: AppSettings, login: () -> Unit) {
     val signedIn by model.session.isSignedIn.observe()
     val usage by model.telemetry.snapshot.observe()
     val context = LocalContext.current
     var cleared by remember { mutableStateOf(false) }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        item {
-            Heading(R.string.account)
+    LazyColumn(Modifier.fillMaxSize().wrapContentWidth().widthIn(max = 720.dp).fillMaxWidth(),
+        contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        section(R.string.account) {
             FilledTonalButton({ if (signedIn) model.logout() else login() }) {
                 Text(stringResource(if (signedIn) R.string.logout else R.string.login))
             }
-            Heading(R.string.theme)
+        }
+        section(R.string.theme) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val labels = listOf(R.string.system_theme, R.string.light, R.string.dark)
                 ThemeMode.entries.forEach { mode ->
@@ -87,42 +99,47 @@ internal fun SettingsScreen(model: SettingsViewModel, config: AppSettings, login
                 }
             }
         }
-        item {
-            Heading(R.string.quality)
+        section(R.string.quality) {
             Quality(R.string.wifi, config.wifiMaxQuality) { q -> model.update { it.copy(wifiMaxQuality = q) } }
+            HorizontalDivider()
             Quality(R.string.cellular, config.cellularMaxQuality) { q -> model.update { it.copy(cellularMaxQuality = q) } }
+            HorizontalDivider()
             Toggle(R.string.roaming, config.allowPlaybackOnRoaming) { on ->
                 model.update { it.copy(allowPlaybackOnRoaming = on) }
             }
+            HorizontalDivider()
             Toggle(R.string.prefetch, config.prefetchThumbnailsOnCellular) { on ->
                 model.update { it.copy(prefetchThumbnailsOnCellular = on) }
             }
         }
-        item {
-            Heading(R.string.danmaku)
+        section(R.string.danmaku) {
             Toggle(R.string.show_comments, config.danmakuEnabled) { on -> model.update { it.copy(danmakuEnabled = on) } }
             AnimatedVisibility(config.danmakuEnabled) {
                 Column {
+                    HorizontalDivider()
                     Adjustment(R.string.opacity, config.danmakuOpacity, .1f..1f, 9) { v ->
                         model.update { it.copy(danmakuOpacity = v) }
                     }
+                    HorizontalDivider()
                     Adjustment(R.string.speed, config.danmakuSpeed, .5f..2f, 6) { v ->
                         model.update { it.copy(danmakuSpeed = v) }
                     }
+                    HorizontalDivider()
                     Adjustment(R.string.font_size, config.danmakuFontScale, .5f..2f, 6) { v ->
                         model.update { it.copy(danmakuFontScale = v) }
                     }
                 }
             }
         }
-        item {
-            Heading(R.string.playback)
+        section(R.string.playback) {
             Toggle(R.string.background_audio, config.backgroundAudioEnabled) { on ->
                 model.update { it.copy(backgroundAudioEnabled = on) }
             }
+            HorizontalDivider()
             Adjustment(R.string.default_speed, config.defaultPlaybackSpeed, .5f..2f, 6) { v ->
                 model.update { it.copy(defaultPlaybackSpeed = v) }
             }
+            HorizontalDivider()
             OutlinedButton({
                 model.runAction {
                     model.repo.clearCache()
@@ -134,21 +151,16 @@ internal fun SettingsScreen(model: SettingsViewModel, config: AppSettings, login
             }) { Text(stringResource(R.string.clear_cache)) }
             if (cleared) Text(stringResource(R.string.cache_cleared))
         }
-        item {
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Heading(R.string.network_usage)
-                    val labels = listOf(R.string.portal, R.string.channels, R.string.video_detail,
-                        R.string.session, R.string.comments, R.string.articles, R.string.search,
-                        R.string.auth, R.string.mutations, R.string.images)
-                    TelemetryCategory.entries.forEach {
-                        Usage(labels[it.ordinal], usage.counts[it] ?: 0L, usage.bytes[it] ?: 0L)
-                    }
-                    HorizontalDivider()
-                    Usage(R.string.total, usage.totalRequests, usage.totalBytes)
-                    TextButton(model.telemetry::reset) { Text(stringResource(R.string.reset)) }
-                }
+        section(R.string.network_usage) {
+            val labels = listOf(R.string.portal, R.string.channels, R.string.video_detail,
+                R.string.session, R.string.comments, R.string.articles, R.string.search,
+                R.string.auth, R.string.mutations, R.string.images)
+            TelemetryCategory.entries.forEach {
+                Usage(labels[it.ordinal], usage.counts[it] ?: 0L, usage.bytes[it] ?: 0L)
             }
+            HorizontalDivider()
+            Usage(R.string.total, usage.totalRequests, usage.totalBytes)
+            TextButton(model.telemetry::reset) { Text(stringResource(R.string.reset)) }
         }
     }
 }

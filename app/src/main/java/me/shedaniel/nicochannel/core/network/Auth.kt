@@ -22,7 +22,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 private const val CLIENT_ID = "0z6iwg5G4M7Ir4mpx8iAM6jAtw8XEZJo"
-private const val REDIRECT = "https://nicochannel.jp/auth/callback"
+internal const val REDIRECT = "https://nicochannel.jp/login/login-redirect"
 
 class Auth0PkceHelper(
     private val client: OkHttpClient = networkHttpClient(),
@@ -42,10 +42,11 @@ class Auth0PkceHelper(
         val url = baseUrl.toHttpUrl().newBuilder().addPathSegment("authorize")
             .addQueryParameter("client_id", CLIENT_ID)
             .addQueryParameter("redirect_uri", REDIRECT)
-            .addQueryParameter("audience", "https://aud.sheeta.com")
+            .addQueryParameter("audience", "api.nicochannel.jp")
             .addQueryParameter("scope", "openid profile email offline_access")
             .addQueryParameter("response_type", "code")
             .addQueryParameter("ext-group_id", "1")
+            .addQueryParameter("ext-redirect_url", "$ORIGIN/")
             .addQueryParameter("ext-platform_id", "CHPL")
             .addQueryParameter("code_challenge_method", "S256")
             .addQueryParameter("code_challenge", challenge(verifier))

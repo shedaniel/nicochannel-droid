@@ -40,8 +40,11 @@ class DanmakuEngine(comments: List<DanmakuComment> = emptyList()) {
     ): List<Glyph> {
         if (!settings.enabled || width <= 0 || height <= 0) return emptyList()
         val font = (baseFontPx * settings.fontScale).coerceAtLeast(1f)
-        val pitch = ceil(font * 1.6f)
-        val duration = (6000 / settings.speed.coerceAtLeast(.1f)).toLong().coerceAtLeast(1)
+        val pitch = ceil(font * 1.24f)
+        val duration = (4000 / settings.speed.coerceAtLeast(.1f)).toLong().coerceAtLeast(1)
+        val pinned = (3000 / settings.speed.coerceAtLeast(.1f)).toLong().coerceAtLeast(1)
+        fun lifetime(comment: DanmakuComment) =
+            if (comment.position == DanmakuPosition.SCROLL) duration else pinned
         val next = Layout(width, height, font, duration)
         if (layout != next || timeMs < previous || timeMs - previous >= duration) {
             active.clear()
@@ -59,7 +62,7 @@ class DanmakuEngine(comments: List<DanmakuComment> = emptyList()) {
             val lane = indices.firstOrNull { i ->
                 val leader = lanes[i] ?: return@firstOrNull true
                 val age = c.playbackTimeMs - leader.comment.playbackTimeMs
-                if (age >= duration) return@firstOrNull true
+                if (age >= lifetime(leader.comment)) return@firstOrNull true
                 if (c.position != DanmakuPosition.SCROLL ||
                     leader.comment.position != DanmakuPosition.SCROLL) return@firstOrNull false
                 val fraction = age.toFloat() / duration
@@ -76,7 +79,7 @@ class DanmakuEngine(comments: List<DanmakuComment> = emptyList()) {
                 val (lane, item) = iterator.next()
                 val c = item.comment
                 val age = timeMs - c.playbackTimeMs
-                if (age >= duration) {
+                if (age >= lifetime(c)) {
                     iterator.remove()
                     continue
                 }

@@ -6,11 +6,13 @@ import kotlinx.coroutines.flow.*
 import me.shedaniel.nicochannel.core.data.LocalFirstNicoChannelRepository
 import me.shedaniel.nicochannel.core.model.PlaybackStream
 import me.shedaniel.nicochannel.core.network.DefaultNicoChannelApiClient
+import me.shedaniel.nicochannel.core.network.AuthSessionManager
 
 class DefaultPlaybackRepository(
     context: Context,
     private val api: DefaultNicoChannelApiClient,
     private val repository: LocalFirstNicoChannelRepository,
+    private val session: AuthSessionManager,
 ) : PlaybackRepository {
     private val progress = context.applicationContext.getSharedPreferences("playback", Context.MODE_PRIVATE)
 
@@ -39,7 +41,7 @@ class DefaultPlaybackRepository(
     override suspend fun saveProgress(contentCode: String, positionMs: Long) {
         if (playbackAccount != repository.accountGeneration) return
         progress.edit().putLong(contentCode, positionMs).apply()
-        repository.saveWatchProgress(contentCode, positionMs)
+        if (session.isSignedIn.value) repository.saveWatchProgress(contentCode, positionMs)
     }
 }
 

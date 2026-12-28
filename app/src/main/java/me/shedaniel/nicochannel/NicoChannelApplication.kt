@@ -54,7 +54,7 @@ private class ProductionAppContainer(context: Context) : AppContainer {
     override val repository: NicoChannelRepository = data.repository
     override val settings: SettingsRepository = data.settings
     override val syncEngine: SyncEngine = data.syncEngine
-    override val playback: PlaybackRepository = DefaultPlaybackRepository(appContext, api, data.repository)
+    override val playback: PlaybackRepository = DefaultPlaybackRepository(appContext, api, data.repository, session)
 }
 
 class NicoChannelApplication : Application(), SingletonImageLoader.Factory {

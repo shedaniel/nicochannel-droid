@@ -9,21 +9,31 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle as observe
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.launch
 import me.shedaniel.nicochannel.NicoChannelApplication
 import me.shedaniel.nicochannel.R
 import me.shedaniel.nicochannel.core.data.*
@@ -32,7 +42,6 @@ import me.shedaniel.nicochannel.core.model.*
 import me.shedaniel.nicochannel.core.network.*
 import me.shedaniel.nicochannel.feature.player.PlayerLaunchRequest
 import me.shedaniel.nicochannel.feature.player.PlayerScreen
-import kotlinx.coroutines.launch
 
 private sealed class Page(val key: String) {
     data class Primary(val index: Int) : Page("tab$index")
@@ -80,7 +89,7 @@ class MainActivity : ComponentActivity() {
                                         exchanging = true
                                         scope.launch {
                                             runCatching {
-                                                val callback = "https://nicochannel.jp/auth/callback?code=${android.net.Uri.encode(code)}" +
+                                                val callback = "$REDIRECT?code=${android.net.Uri.encode(code)}" +
                                                     (state?.let { "&state=${android.net.Uri.encode(it)}" } ?: "")
                                                 val tokens = pkce.exchange(callback, authorization)
                                                 session.signIn(tokens)
@@ -99,10 +108,6 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     },
-                    playerContent = { contentCode, back, onSettings ->
-                        BackHandler(onBack = back)
-                        PlayerScreen(request = PlayerLaunchRequest(contentCode), onSettings = onSettings)
-                    },
                 )
             } else NicoChannelTheme { Surface { CrashFallbackScreen { recreate() } } }
         }
@@ -118,7 +123,7 @@ fun NicoChannelApp(
     networkMonitor: NetworkMonitor,
     telemetry: NetworkTelemetry,
     loginContent: @Composable (onBack: () -> Unit) -> Unit,
-    playerContent: @Composable (contentCode: String, onBack: () -> Unit, onSettings: () -> Unit) -> Unit,
+    playerContent: (@Composable (contentCode: String, onBack: () -> Unit, onSettings: () -> Unit) -> Unit)? = null,
 ) {
     val home = viewModel { HomeViewModel(repository, networkMonitor) }
     val channels = viewModel { ChannelsViewModel(repository) }
@@ -137,7 +142,7 @@ private fun AppShell(
     prefs: SettingsViewModel,
     syncEngine: SyncEngine,
     loginContent: @Composable (onBack: () -> Unit) -> Unit,
-    playerContent: @Composable (contentCode: String, onBack: () -> Unit, onSettings: () -> Unit) -> Unit,
+    playerContent: (@Composable (contentCode: String, onBack: () -> Unit, onSettings: () -> Unit) -> Unit)? = null,
 ) {
     val config by prefs.settings.observeData(AppSettings())
     val dark = when (config.themeMode) {
@@ -152,11 +157,24 @@ private fun AppShell(
             var article by rememberSaveable { mutableStateOf<String?>(null) }
             var articleSource by rememberSaveable { mutableStateOf<Long?>(null) }
             var video by rememberSaveable { mutableStateOf<String?>(null) }
+            var minimized by rememberSaveable { mutableStateOf(false) }
+            val expanded = video != null && !minimized
+            val window = LocalActivity.current?.window
+            val screen = LocalConfiguration.current
+            val widePlayer = screen.screenWidthDp >= 840 ||
+                (screen.screenWidthDp >= 600 && screen.screenWidthDp > screen.screenHeightDp)
+            SideEffect {
+                if (window != null) {
+                    val bars = WindowCompat.getInsetsController(window, window.decorView)
+                    bars.isAppearanceLightStatusBars = !dark && (!expanded || widePlayer)
+                    bars.isAppearanceLightNavigationBars = !dark
+                }
+            }
             var login by rememberSaveable { mutableStateOf(false) }
             var alerts by rememberSaveable { mutableStateOf(false) }
             val back: () -> Unit = {
                 when {
-                    video != null -> video = null
+                    expanded -> video = null
                     login -> login = false
                     alerts -> alerts = false
                     article != null -> article = null
@@ -165,11 +183,12 @@ private fun AppShell(
                 }
             }
             val nested = alerts || article != null || channel != null
-            BackHandler(nested || tab != 0 || video != null || login, back)
+            BackHandler(nested || tab != 0 || expanded || login, back)
             val holder = rememberSaveableStateHolder()
             val notifications by home.notifications.observeData(emptyList())
             val connection by home.connection.observe()
             val status by syncEngine.status.observe()
+            val signedIn by prefs.session.isSignedIn.observe()
             val snackbar = remember { SnackbarHostState() }
             val error = stringResource(R.string.action_failed)
             for (model in listOf(home, channels, search, prefs)) {
@@ -183,80 +202,90 @@ private fun AppShell(
             }
             LaunchedEffect(Unit) { home.refresh(force = false) }
             BoxWithConstraints(Modifier.fillMaxSize()) {
-                val rail = maxWidth >= 600.dp
                 val split = maxWidth >= 840.dp
                 val large = LocalDensity.current.fontScale > 1.3f
-                val labels = listOf(R.string.home, R.string.channels, R.string.search, R.string.settings)
-                val icons = listOf(Icons.Default.Home, Icons.Default.Subscriptions, Icons.Default.Search, Icons.Default.Settings)
+                val desktop = maxWidth >= 960.dp && !large
                 val select: (Int) -> Unit = {
                     tab = it
                     channel = null
                     article = null
                     alerts = false
                 }
-                val play: (String) -> Unit = { video = it }
+                val play: (String) -> Unit = { video = it; minimized = false }
                 val read: (String) -> Unit = { articleSource = channel; article = it }
                 val open: (Long) -> Unit = { channel = it; article = null }
                 val main: @Composable (Int) -> Unit = { index ->
                     when (index) {
-                        0 -> HomeScreen(home, channels, play)
+                        0 -> HomeScreen(home, channels, play, open)
                         1 -> ChannelsScreen(channels, channel, open, { source, code ->
                             articleSource = source
                             article = code
                         }, play, split)
                         2 -> SearchScreen(search, channels, open, read, play)
+                        4 -> VideoDirectory(home, channels, live = true, play)
+                        5 -> VideoDirectory(home, channels, live = false, play)
+                        6 -> Headlines(home)
                         else -> SettingsScreen(prefs, config) { login = true }
                     }
                 }
                 when {
-                    video != null -> playerContent(video!!, back) { video = null; select(3) }
+                    expanded -> Unit
                     login -> loginContent(back)
                     else -> Row(Modifier.safeDrawingPadding()) {
-                        if (rail) NavigationRail(windowInsets = WindowInsets(0)) {
-                            Column(Modifier.verticalScroll(rememberScrollState())) {
-                                labels.forEachIndexed { i, label ->
-                                    NavigationRailItem(tab == i, { select(i) },
-                                        icon = { Icon(icons[i], stringResource(label)) },
-                                        label = if (large) null else ({ Text(stringResource(label)) }))
-                                }
-                            }
-                        }
                         Scaffold(Modifier.weight(1f), contentWindowInsets = WindowInsets(0),
                             snackbarHost = { SnackbarHost(snackbar) },
                             topBar = {
-                                Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically) {
-                                    if (nested) IconButton(back) {
-                                        Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back))
-                                    }
-                                    val title = when {
-                                        alerts -> R.string.notifications
-                                        article != null -> R.string.articles
-                                        channel != null -> R.string.channels
-                                        tab == 0 -> R.string.app_name
-                                        else -> labels[tab]
-                                    }
-                                    Text(stringResource(title), Modifier.weight(1f).padding(start = 8.dp),
-                                        style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                                    SyncStatusDot(if (connection == ConnectionState.OFFLINE) SyncStatus.OFFLINE else status) {
-                                        home.runAction { syncEngine.sync() }
-                                    }
-                                    IconButton({ alerts = !alerts }) {
-                                        BadgedBox(badge = {
-                                            if (notifications.any { !it.isRead }) {
-                                                val unread = stringResource(R.string.unread)
-                                                Badge(Modifier.semantics { contentDescription = unread })
+                                Column {
+                                    Row(Modifier.fillMaxWidth().padding(horizontal = if (desktop) 20.dp else 8.dp)
+                                        .heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        if (nested || tab == 3) IconButton(back) {
+                                            Icon(ImageVector.vectorResource(R.drawable.ic_arrowback), stringResource(R.string.back))
+                                        }
+                                        val title = when {
+                                            alerts -> R.string.notifications
+                                            article != null -> R.string.articles
+                                            channel != null -> R.string.channels
+                                            tab == 3 -> R.string.settings
+                                            else -> R.string.app_name
+                                        }
+                                        val label = stringResource(title)
+                                        val accent = MaterialTheme.colorScheme.primary
+                                        Text(buildAnnotatedString {
+                                            if (title == R.string.app_name && label.endsWith('+')) {
+                                                append(label.dropLast(1))
+                                                withStyle(SpanStyle(color = accent)) { append(label.last()) }
+                                            } else append(label)
+                                        }, (if (desktop) Modifier else Modifier.weight(1f))
+                                            .clickable { select(0) }.padding(horizontal = 8.dp, vertical = 8.dp),
+                                            fontWeight = FontWeight.Black,
+                                            style = if (large) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge)
+                                        if (desktop) {
+                                            Spacer(Modifier.width(20.dp))
+                                            PortalNavigation(tab, select, Modifier.weight(1f))
+                                        }
+                                        if (signedIn || tab == 3 || connection == ConnectionState.OFFLINE) {
+                                            SyncStatusDot(if (connection == ConnectionState.OFFLINE) SyncStatus.OFFLINE else status) {
+                                                home.runAction { syncEngine.sync() }
                                             }
-                                        }) { Icon(Icons.Default.Notifications, stringResource(R.string.notifications)) }
+                                        } else if (desktop) {
+                                            Button({ login = true }, shape = MaterialTheme.shapes.small) {
+                                                Text(stringResource(R.string.login))
+                                            }
+                                        }
+                                        IconButton({ alerts = !alerts }) {
+                                            BadgedBox(badge = {
+                                                if (notifications.any { !it.isRead }) {
+                                                    val unread = stringResource(R.string.unread)
+                                                    Badge(Modifier.semantics { contentDescription = unread })
+                                                }
+                                            }) { Icon(ImageVector.vectorResource(R.drawable.ic_notificationsnone), stringResource(R.string.notifications)) }
+                                        }
+                                        IconButton({ select(3) }) {
+                                            Icon(ImageVector.vectorResource(R.drawable.ic_settings), stringResource(R.string.settings))
+                                        }
                                     }
-                                }
-                            }, bottomBar = {
-                                if (!rail && !nested) NavigationBar(windowInsets = WindowInsets(0)) {
-                                    labels.forEachIndexed { i, label ->
-                                        NavigationBarItem(tab == i, { select(i) },
-                                            icon = { Icon(icons[i], stringResource(label)) },
-                                            label = if (large) null else ({ Text(stringResource(label)) }))
-                                    }
+                                    if (!desktop && !nested && tab != 3) PortalNavigation(tab, select, Modifier.fillMaxWidth())
+                                    HorizontalDivider()
                                 }
                             }) { padding ->
                             val detail = channel?.takeUnless { split && tab == 1 }
@@ -296,6 +325,50 @@ private fun AppShell(
                         }
                     }
                 }
+                video?.let { code ->
+                    val settings: () -> Unit = { video = null; select(3) }
+                    if (playerContent != null) playerContent(code, back, settings)
+                    else PlayerScreen(
+                        request = PlayerLaunchRequest(code), onSettings = settings, onBack = { video = null },
+                        minimized = minimized, onMinimized = { minimized = it },
+                        channelRow = { summary ->
+                            PlayerChannelRow(summary, channels) {
+                                open(summary.siteId)
+                                minimized = true
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PortalNavigation(tab: Int, select: (Int) -> Unit, modifier: Modifier) {
+    val pages = listOf(0 to R.string.home, 2 to R.string.search, 4 to R.string.lives,
+        5 to R.string.videos, 6 to R.string.headlines, 1 to R.string.site_directory)
+    val compact = LocalConfiguration.current.screenWidthDp < 600
+    val state = rememberLazyListState()
+    LaunchedEffect(tab) {
+        val index = pages.indexOfFirst { it.first == tab }
+        if (index >= 0) state.animateScrollToItem((index - 1).coerceAtLeast(0))
+    }
+    LazyRow(modifier, state = state, contentPadding = PaddingValues(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        items(pages.size) { i ->
+            val (page, label) = pages[i]
+            val selected = page == tab
+            val ink = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            Column(Modifier.selectable(selected, role = Role.Tab) { select(page) }.width(IntrinsicSize.Max),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(Modifier.padding(horizontal = if (compact) 7.dp else 14.dp).heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (page == 2) Icon(ImageVector.vectorResource(R.drawable.ic_search), null, Modifier.size(19.dp), tint = ink)
+                    Text(stringResource(label), color = ink, fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleSmall)
+                }
+                Spacer(Modifier.fillMaxWidth().height(3.dp).background(if (selected) ink else Color.Transparent))
             }
         }
     }

@@ -35,7 +35,6 @@ dependencies {
     implementation(libs.runtime)
     implementation(libs.viewmodel)
     implementation(libs.material)
-    implementation(libs.icons)
     implementation(libs.adaptive)
     implementation(libs.window)
     implementation(libs.navigation)

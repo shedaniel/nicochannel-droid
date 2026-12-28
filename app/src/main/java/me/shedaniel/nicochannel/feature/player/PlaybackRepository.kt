@@ -6,6 +6,7 @@ import me.shedaniel.nicochannel.core.model.PlaybackStream
 data class PlayerState(
     val contentCode: String? = null,
     val positionMs: Long = 0,
+    val bufferedPositionMs: Long = 0,
     val durationMs: Long? = null,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,

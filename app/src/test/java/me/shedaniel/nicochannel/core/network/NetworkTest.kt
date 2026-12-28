@@ -155,6 +155,48 @@ class NetworkTest {
         assertEquals("/fc/fanclub_sites/8/article_themes/blog/articles/ar1", next().path)
     }
 
+    @Test fun signedInDirectoryIncludesFollowsBeyondTheFirstPage() = runBlocking {
+        val auth = object : AuthSessionManager {
+            override val isSignedIn = kotlinx.coroutines.flow.MutableStateFlow(true)
+            override suspend fun accessToken(forceRefresh: Boolean) = "signed"
+            override suspend fun signIn(tokens: AuthTokens) = Unit
+            override suspend fun signOut() = Unit
+        }
+        val signed = DefaultNicoChannelApiClient(client, auth, baseUrl = root + "fc")
+        reply(""""nfc_fanclub_sites":{"list":[{"id":1}],"total":101}""")
+        reply(""""nfc_fanclub_sites":{"list":[{"id":839,"is_following":true}],"total":101}""")
+        assertEquals(839L, signed.channels(1).single { it.isFollowing }.id)
+        assertTrue(next().path!!.endsWith("page=1"))
+        assertTrue(next().path!!.endsWith("page=2"))
+    }
+
+    @Test fun pastedVideoLinkResolvesItsChannelBeforeFetchingDetail() = runBlocking {
+        reply(""""content_providers":[{"domain":"https://nicochannel.jp/studio","fanclub_site":{"id":839}}]""")
+        reply(""""video_page":{"title":"Archive","content_code":"sm123"}""")
+        val result = api.search("https://nicochannel.jp/studio/video/sm123", 1).videos.single()
+        assertEquals(839L, result.siteId)
+        assertEquals("/fc/content_providers/channels", next().path)
+        assertEquals("839", next().getHeader("fc_site_id"))
+    }
+
+    @Test fun historyAcceptsTopLevelArray() = runBlocking {
+        val messaging = Messaging(client, root, null) { CommentAccess("token", "group", true) }
+        server.enqueue(MockResponse().setBody("""[{"message":"hi","playback_time":1.25}]"""))
+        assertEquals(1250L, messaging.history("sm1", 0, 2000).single().playbackTimeMs)
+    }
+
+    @Test fun denseHistorySplitsFullPagesAndPreservesBoundaryMessages() = runBlocking {
+        val messaging = Messaging(client, root, null) { CommentAccess("token", "group", true) }
+        val messages = (1..120).joinToString(",", "[", "]") { """{"id":"$it","message":"hi","playback_time":1}""" }
+        server.enqueue(MockResponse().setBody(messages))
+        server.enqueue(MockResponse().setBody("""[{"message":"start","playback_time":0}]"""))
+        server.enqueue(MockResponse().setBody(messages))
+        val result = messaging.history("video", 0, 1000)
+        assertEquals(121, result.size)
+        assertEquals("start", result.first().message)
+        assertEquals(3, server.requestCount)
+    }
+
     @Test fun historyAndSend() = runBlocking {
         reply(""""video_page":{"video_comment_setting":{"comment_group_id":"g","allow_comment_flg":true},"comment_server_destination":{"send_flag":true}}""")
         reply(""""access_token":"comment-token" """)
@@ -164,8 +206,8 @@ class NetworkTest {
         next()
         assertTrue(next().path!!.endsWith("/comments_user_token"))
         val history = next()
-        assertEquals("/messages.history", history.path)
-        assertTrue(history.body.readUtf8().contains(""""group_id":"g" """.trim()))
+        assertEquals("/messages.history?limit=120&oldest_playback_time=1&latest_playback_time=2&inclusive=true", history.path)
+        assertEquals("""{"token":"comment-token","group_id":"g"}""", history.body.readUtf8())
         reply(""""access_token":"send-token" """)
         reply("")
         api.submit(PendingMutation("id", "once", MutationType.POST_VIDEO_COMMENT, "sm1",
@@ -174,7 +216,7 @@ class NetworkTest {
         val sent = next()
         assertEquals("/messages.send", sent.path)
         assertEquals("once", sent.getHeader("Idempotency-Key"))
-        assertTrue(sent.body.readUtf8().contains(""""playback_time":0.5"""))
+        assertEquals("""{"token":"send-token","group_id":"g","message":"hello","playback_time":0.5}""", sent.body.readUtf8())
     }
 
     @Test fun socketStartsOnlyOnCollection() = runBlocking {
@@ -198,8 +240,10 @@ class NetworkTest {
         val login = oauth.authorize()
         assertEquals(43, login.verifier.length)
         val url = login.url.toHttpUrl()
+        assertEquals("api.nicochannel.jp", url.queryParameter("audience"))
+        assertEquals("$ORIGIN/login/login-redirect", url.queryParameter("redirect_uri"))
         assertEquals(oauth.challenge(login.verifier), url.queryParameter("code_challenge"))
-        val callback = "$ORIGIN/auth/callback?code=ok&state=${login.state}"
+        val callback = "$ORIGIN/login/login-redirect?code=ok&state=${login.state}"
         assertThrows(IllegalArgumentException::class.java) { oauth.parseCallback(callback, "wrong") }
         assertThrows(IllegalArgumentException::class.java) { oauth.parseCallback(callback.replace("nicochannel.jp", "example.org"), login.state) }
         server.enqueue(MockResponse().setBody("""{"access_token":"signed","refresh_token":"refresh","expires_in":60}"""))

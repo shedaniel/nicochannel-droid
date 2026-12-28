@@ -28,14 +28,14 @@ internal class Messaging(
     private suspend fun request(
         credentials: CommentAccess, path: String, key: String? = null,
         fields: JsonObjectBuilder.() -> Unit = {},
-    ): JsonObject {
+    ): JsonElement {
         val host = httpBase ?: if (credentials.modern) "https://api.messaging.sheeta.com" else "https://comm-api.sheeta.com"
         val payload = buildJsonObject {
-            put("access_token", credentials.token)
+            put(if (path == "ws-token") "access_token" else "token", credentials.token)
             put("group_id", credentials.groupId)
             fields()
         }
-        return client.json(Request.Builder().url(host.trimEnd('/') + "/" + path)
+        return client.jsonElement(Request.Builder().url(host.trimEnd('/') + "/" + path)
             .category(if (key == null) TelemetryCategory.COMMENTS else TelemetryCategory.MUTATIONS)
             .header("Origin", ORIGIN).header("Referer", "$ORIGIN/")
             .apply { key?.let { header("Idempotency-Key", it) } }
@@ -43,13 +43,24 @@ internal class Messaging(
     }
 
     suspend fun history(code: String, fromMs: Long, toMs: Long): List<DanmakuComment> {
-        val result = request(access(code), "messages.history") {
-            put("oldest_playback_time", fromMs / 1000.0)
-            put("newest_playback_time", toMs / 1000.0)
-            put("limit", 1000)
+        val credentials = access(code)
+        // Sheeta rejects decimal query values. Inclusive integer bounds also keep comments at 0s.
+        suspend fun page(first: Long, last: Long): List<DanmakuComment> {
+            val path = "messages.history?limit=120&oldest_playback_time=$first" +
+                "&latest_playback_time=$last&inclusive=true"
+            val rows = when (val result = request(credentials, path)) {
+                is JsonArray -> result.filterIsInstance<JsonObject>()
+                else -> result.jsonObject.rows("messages", "comments", "list", "data")
+            }
+            // A full page can silently omit earlier messages. Split only dense ranges.
+            if (rows.size == 120 && first < last) {
+                val middle = first + (last - first) / 2
+                return page(first, middle) + page(middle + 1, last)
+            }
+            return rows.mapNotNull { it.comment() }
         }
-        return result.rows("messages", "comments", "list", "data").mapNotNull { it.comment() }
-            .sortedBy { it.playbackTimeMs }
+        return page(fromMs / 1000, (toMs + 999) / 1000)
+            .filter { it.playbackTimeMs in fromMs..toMs }.distinctBy { it.id }.sortedBy { it.playbackTimeMs }
     }
 
     suspend fun send(code: String, message: String, timeMs: Long, key: String) {
@@ -63,7 +74,7 @@ internal class Messaging(
         val credentials = access(code)
         val host = socketBase ?: if (credentials.modern) "wss://api.messaging.sheeta.com" else "wss://comm-ws.sheeta.com"
         val token = try {
-            request(credentials, "ws-token").str("ws_token", "token", "access_token")
+            request(credentials, "ws-token").jsonObject.str("ws_token", "token", "access_token")
         } catch (e: ApiException) {
             if (e.status != 404 && e.status != 405) throw e
             null
@@ -85,7 +96,7 @@ private fun JsonObject.comment(): DanmakuComment? {
         else -> DanmakuPosition.SCROLL
     }
     return DanmakuComment(str("idempotency_key", "id", "message_id") ?: "$date-$time-$text", time, text, date,
-        str("user_id"), position, str("color_hex", "color") ?: "#FFFFFF", flag("is_self"))
+        str("user_id", "sender_id"), position, str("color_hex", "color") ?: "#FFFFFF", flag("is_self"))
 }
 
 class LiveDanmakuClient internal constructor(private val messaging: Messaging) {

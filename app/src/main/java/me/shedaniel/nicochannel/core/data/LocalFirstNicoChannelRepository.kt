@@ -131,14 +131,18 @@ class LocalFirstNicoChannelRepository internal constructor(
     private suspend fun save(results: SearchResults, started: Long): SearchResults {
         val channels = results.channels
         // Preserve cached preferences when the server omits a field or returns null.
-        val unknownLikes = results.videos.filterNot { it.likeStateKnown }.map { it.contentCode }
+        val incompleteVideos = results.videos.filter { !it.likeStateKnown || it.siteName.isNullOrBlank() }.map { it.contentCode }
         val unknownBookmarks = results.articles.filterNot { it.bookmarkStateKnown }.map { it.articleCode }
-        val cachedLikes = if (unknownLikes.isEmpty()) emptyMap() else cache.videoDataFor(unknownLikes)
-            .map { it.decode<VideoSummary>() }.associate { it.contentCode to it.isLiked }
+        val cachedVideos = if (incompleteVideos.isEmpty()) emptyMap() else cache.videoDataFor(incompleteVideos)
+            .map { it.decode<VideoSummary>() }.associateBy { it.contentCode }
         val cachedBookmarks = if (unknownBookmarks.isEmpty()) emptyMap() else cache.articleDataFor(unknownBookmarks)
             .map { it.decode<ArticleSummary>() }.associate { it.articleCode to it.isBookmarked }
         val videos = results.videos.map { row ->
-            cachedLikes[row.contentCode]?.let { row.copy(isLiked = it) } ?: row
+            val cached = cachedVideos[row.contentCode] ?: return@map row
+            row.copy(
+                isLiked = if (row.likeStateKnown) row.isLiked else cached.isLiked,
+                siteName = row.siteName?.takeIf { it.isNotBlank() } ?: cached.siteName,
+            )
         }
         val articles = results.articles.map { row ->
             cachedBookmarks[row.articleCode]?.let { row.copy(isBookmarked = it) } ?: row
@@ -212,13 +216,14 @@ class LocalFirstNicoChannelRepository internal constructor(
             save(SearchResults(emptyList(), emptyList(), rows), start)
         }
 
+    internal suspend fun refreshChannelInfo(siteId: Long, force: Boolean = false) =
+        refresh("channel/$siteId", policy.channelMs, force, { api.channel(siteId) }) { row, start ->
+            save(SearchResults(listOf(row.summary), emptyList(), emptyList()), start)
+            cache.saveChannel(ChannelDetailEntity(siteId, row.json()))
+        }
+
     override suspend fun refreshChannel(siteId: Long, force: Boolean) = sections(
-        {
-            refresh("channel/$siteId", policy.channelMs, force, { api.channel(siteId) }) { row, start ->
-                save(SearchResults(listOf(row.summary), emptyList(), emptyList()), start)
-                cache.saveChannel(ChannelDetailEntity(siteId, row.json()))
-            }
-        },
+        { refreshChannelInfo(siteId, force) },
         { refreshVideos(siteId, force) },
         { refreshArticles(siteId, force) },
     )

@@ -11,6 +11,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import me.shedaniel.nicochannel.NicoChannelApplication
 import me.shedaniel.nicochannel.core.data.NicoChannelRepository
+import me.shedaniel.nicochannel.core.data.LocalFirstNicoChannelRepository
 import me.shedaniel.nicochannel.core.model.VideoDetail
 
 class PlayerViewModel(application: Application) : AndroidViewModel(application), ServiceConnection {
@@ -66,6 +67,18 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
         val code = next.contentCode
         observing = viewModelScope.launch {
             container.repository?.let { repo ->
+                if (repo is LocalFirstNicoChannelRepository) launch {
+                    val site = detail.filterNotNull().first().summary.siteId
+                    if (repo.channels().first().none { it.id == site }) {
+                        try {
+                            repo.refreshChannelInfo(site)
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (_: Exception) {
+                            // The cached video title and channel monogram remain available offline.
+                        }
+                    }
+                }
                 observeVideoDetail(repo, code, force, detail) {
                     message.value = app.getString(R.string.player_detail_error)
                 }
@@ -75,13 +88,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
                 ctrl.state.map {
                     val state = it.player
                     val ready = state.isLive || state.durationMs != null || state.isPlaying
-                    (it.confirmation || !ready || state.contentCode != code) to state.isLive
+                    // Change windows on seeks and minute boundaries, with overlap for moving comments.
+                    val minute = if (state.isLive) 0L else state.positionMs / 60_000
+                    Triple(it.confirmation || !ready || state.contentCode != code, state.isLive, minute)
                 }.distinctUntilChanged()
-                    .collectLatest { (blocked, live) ->
+                    .collectLatest { (blocked, live, minute) ->
                         if (blocked) return@collectLatest
                         val position = ctrl.player.currentPosition
-                        val from = if (live) (position - 60_000).coerceAtLeast(0) else 0
-                        val to = if (live) position + 5_000 else ctrl.state.value.player.durationMs ?: 86_400_000L
+                        val from = if (live) (position - 60_000).coerceAtLeast(0) else
+                            (minute * 60_000 - 15_000).coerceAtLeast(0)
+                        val to = if (live) position + 5_000 else minute * 60_000 + 90_000
                         playback.comments(code, from, to, if (live) ({ ctrl.player.currentPosition }) else null)
                             .catch { message.value = app.getString(R.string.player_load_error) }
                             .collect { comments.value = it }
@@ -118,7 +134,13 @@ internal fun CoroutineScope.observeVideoDetail(
     repository: NicoChannelRepository, code: String, force: Boolean,
     detail: MutableStateFlow<VideoDetail?>, onFailure: () -> Unit,
 ) {
-    launch { repository.video(code).collect { detail.value = it } }
+    launch {
+        combine(repository.video(code), repository.channels()) { video, channels ->
+            val summary = video?.summary ?: return@combine null
+            val name = summary.siteName?.takeIf { it.isNotBlank() } ?: channels.find { it.id == summary.siteId }?.name
+            video.copy(summary = summary.copy(siteName = name))
+        }.collect { detail.value = it }
+    }
     launch {
         try {
             repository.refreshVideo(code, force)
