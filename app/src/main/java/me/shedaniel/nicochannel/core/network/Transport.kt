@@ -104,8 +104,14 @@ internal fun Request.Builder.category(value: TelemetryCategory) = tag(TelemetryC
 internal suspend fun OkHttpClient.json(request: Request, cookies: MutableList<String>? = null): JsonObject =
     jsonElement(request, cookies).jsonObject
 
+// Propagate the download category across detail, membership, session and comment requests.
+internal object DownloadTraffic : kotlin.coroutines.AbstractCoroutineContextElement(Key) {
+    object Key : kotlin.coroutines.CoroutineContext.Key<DownloadTraffic>
+}
+
 internal suspend fun OkHttpClient.jsonElement(request: Request, cookies: MutableList<String>? = null): JsonElement = suspendCancellableCoroutine { pending ->
-    val call = newCall(request)
+    val call = newCall(if (pending.context[DownloadTraffic.Key] != null)
+        request.newBuilder().category(TelemetryCategory.DOWNLOADS).build() else request)
     pending.invokeOnCancellation { call.cancel() }
     call.enqueue(object : Callback {
         override fun onFailure(call: Call, e: IOException) = pending.resumeWithException(e)

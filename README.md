@@ -7,6 +7,7 @@ An unofficial, local-first Nicochannel+ client for Android phones and tablets, b
 - Browse channels, videos, and live streams.
 - Watch HLS streams with Niconico-style scrolling comments (danmaku), a mini-player, picture-in-picture, background audio, and keyboard shortcuts.
 - Switch between adaptive phone and tablet layouts.
+- Download on-demand HLS videos with optional danmaku for offline playback. Downloads default to 720p on Wi-Fi and are removed when you change accounts.
 - Browse cached content offline, queue changes across restarts, and control data use on Wi-Fi, mobile networks, and roaming.
 
 ## Install

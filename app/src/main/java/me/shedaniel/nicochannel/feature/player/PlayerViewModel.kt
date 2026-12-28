@@ -20,6 +20,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
     private val container = app.container
     private val connection = MutableStateFlow<PlayerController?>(null)
     val controller = connection.asStateFlow()
+    val offlinePlayback = MutableStateFlow(false)
     val detail = MutableStateFlow<VideoDetail?>(null)
     val comments = MutableStateFlow<List<DanmakuComment>>(emptyList())
     val message = MutableStateFlow<String?>(null)
@@ -67,7 +68,18 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
         detail.value = null
         val code = next.contentCode
         observing = viewModelScope.launch {
+            val offline = container.downloads?.completed(code)
+            offlinePlayback.value = offline != null
             container.repository?.let { repo ->
+                if (offline != null) {
+                    launch {
+                        repo.video(code).collect { video ->
+                            detail.value = video?.copy(allowComments = false, summary = video.summary.copy(
+                                commentCount = offline.danmakuCount.toLong(), siteName = offline.siteName))
+                        }
+                    }
+                    return@let
+                }
                 if (repo is LocalFirstNicoChannelRepository) launch {
                     val site = detail.filterNotNull().first().summary.siteId
                     if (repo.channels().first().none { it.id == site }) {
@@ -99,8 +111,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application),
                         val from = if (live) (position - 60_000).coerceAtLeast(0) else
                             (minute * 60_000 - 15_000).coerceAtLeast(0)
                         val to = if (live) position + 5_000 else minute * 60_000 + 90_000
-                        playback.comments(code, from, to, if (live) ({ ctrl.player.currentPosition }) else null)
-                            .catch { message.value = app.getString(R.string.player_load_error) }
+                        val history = when {
+                            offline == null -> playback.comments(code, from, to, if (live) ({ ctrl.player.currentPosition }) else null)
+                            offline.saveComments -> (container.repository as LocalFirstNicoChannelRepository).videoComments(code, from, to)
+                            else -> flowOf(emptyList())
+                        }
+                        history.catch { message.value = app.getString(R.string.player_load_error) }
                             .collect { comments.value = it }
                     }
             }

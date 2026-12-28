@@ -18,6 +18,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle as observe
 import coil3.SingletonImageLoader
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.shedaniel.nicochannel.R
 import me.shedaniel.nicochannel.core.model.*
@@ -35,9 +36,11 @@ private fun Toggle(label: Int, selected: Boolean, change: (Boolean) -> Unit) {
 private fun Quality(label: Int, quality: VideoQuality, change: (VideoQuality) -> Unit) {
     Text(stringResource(label), style = MaterialTheme.typography.titleMedium)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        VideoQuality.entries.forEach {
-            val name = if (it == VideoQuality.AUTO) stringResource(R.string.auto_quality)
-                else stringResource(R.string.resolution, it.name.drop(1).toInt())
+        val qualities = if (label == R.string.download_quality) listOf(VideoQuality.AUTO, VideoQuality.P1080,
+            VideoQuality.P720, VideoQuality.P480, VideoQuality.P360, VideoQuality.AUDIO_ONLY)
+            else VideoQuality.entries.filterNot { it == VideoQuality.AUDIO_ONLY }
+        qualities.forEach {
+            val name = qualityName(it)
             Choice(name, quality == it) { change(it) }
         }
     }
@@ -81,6 +84,8 @@ internal fun SettingsScreen(model: SettingsViewModel, config: AppSettings, login
     val signedIn by model.session.isSignedIn.observe()
     val usage by model.telemetry.snapshot.observe()
     val context = LocalContext.current
+    val downloads = LocalDownloads.current
+    val scope = rememberCoroutineScope()
     var cleared by remember { mutableStateOf(false) }
     LazyColumn(Modifier.fillMaxSize().wrapContentWidth().widthIn(max = 720.dp).fillMaxWidth(),
         contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -97,6 +102,19 @@ internal fun SettingsScreen(model: SettingsViewModel, config: AppSettings, login
                         model.update { it.copy(themeMode = mode) }
                     }
                 }
+            }
+        }
+        section(R.string.downloads) {
+            Quality(R.string.download_quality, config.downloadQuality) { q -> model.update { it.copy(downloadQuality = q) } }
+            Toggle(R.string.download_wifi, config.downloadOnWifiOnly) { on -> model.update { it.copy(downloadOnWifiOnly = on) } }
+            Toggle(R.string.download_roaming, config.downloadAllowRoaming) { on -> model.update { it.copy(downloadAllowRoaming = on) } }
+            Toggle(R.string.download_danmaku, config.downloadDanmaku) { on -> model.update { it.copy(downloadDanmaku = on) } }
+            HorizontalDivider()
+            val rows = downloadRows()
+            val bytes = downloads?.storageBytes?.observe(0L)?.value ?: 0L
+            Text(stringResource(R.string.download_space, bytes / 1_000_000.0))
+            if (downloads != null && rows.isNotEmpty()) DeleteButton(R.string.download_delete_all) {
+                scope.launch { downloads.deleteAll() }
             }
         }
         section(R.string.quality) {
@@ -154,7 +172,7 @@ internal fun SettingsScreen(model: SettingsViewModel, config: AppSettings, login
         section(R.string.network_usage) {
             val labels = listOf(R.string.portal, R.string.channels, R.string.video_detail,
                 R.string.session, R.string.comments, R.string.articles, R.string.search,
-                R.string.auth, R.string.mutations, R.string.images)
+                R.string.auth, R.string.mutations, R.string.images, R.string.downloads)
             TelemetryCategory.entries.forEach {
                 Usage(labels[it.ordinal], usage.counts[it] ?: 0L, usage.bytes[it] ?: 0L)
             }

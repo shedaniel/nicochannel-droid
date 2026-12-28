@@ -93,30 +93,31 @@ interface CacheDao {
     @Query("DELETE FROM SyncMetadataEntity") suspend fun clearMetadata()
     @Query("DELETE FROM ChannelEntity") suspend fun clearChannels()
     @Query("DELETE FROM ChannelDetailEntity") suspend fun clearChannelDetails()
-    @Query("DELETE FROM VideoEntity") suspend fun clearVideos()
-    @Query("DELETE FROM VideoDetailEntity") suspend fun clearVideoDetails()
+    @Query("DELETE FROM VideoEntity WHERE code NOT IN (SELECT contentCode FROM OfflineDownloadEntity)") suspend fun clearVideos()
+    @Query("DELETE FROM VideoDetailEntity WHERE code NOT IN (SELECT contentCode FROM OfflineDownloadEntity)") suspend fun clearVideoDetails()
     @Query("DELETE FROM ArticleEntity") suspend fun clearArticles()
     @Query("DELETE FROM ArticleDetailEntity") suspend fun clearArticleDetails()
     @Query("DELETE FROM ArticleCommentEntity WHERE isPending=0") suspend fun clearComments()
-    @Query("DELETE FROM DanmakuCommentEntity WHERE isPending=0") suspend fun clearDanmaku()
+    @Query("DELETE FROM DanmakuCommentEntity WHERE isPending=0 AND code NOT IN (SELECT contentCode FROM OfflineDownloadEntity WHERE saveComments=1)") suspend fun clearDanmaku()
 }
 
 @Database(
     entities = [
-        PortalBannerEntity::class, PortalHeadlineEntity::class, ChannelEntity::class,
+        OfflineDownloadEntity::class, PortalBannerEntity::class, PortalHeadlineEntity::class, ChannelEntity::class,
         ChannelDetailEntity::class, VideoEntity::class, VideoDetailEntity::class,
         ArticleEntity::class, ArticleDetailEntity::class, ArticleCommentEntity::class,
         DanmakuCommentEntity::class, NotificationEntity::class, UserProfileEntity::class,
         SyncMetadataEntity::class, PendingMutationEntity::class, MutationReceipt::class, LocalState::class,
-    ], version = 1, exportSchema = false,
+    ], version = 2, exportSchema = false,
 )
 abstract class NicoChannelDatabase : RoomDatabase() {
+    abstract fun downloads(): OfflineDownloadDao
     abstract fun cache(): CacheDao
     abstract fun mutations(): MutationDao
 
     companion object {
         fun create(context: Context) = Room.databaseBuilder(
             context.applicationContext, NicoChannelDatabase::class.java, "nicochannel.db"
-        ).build()
+        ).addMigrations(offlineMigration).build()
     }
 }

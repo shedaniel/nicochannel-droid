@@ -40,6 +40,7 @@ import me.shedaniel.nicochannel.core.data.*
 import me.shedaniel.nicochannel.core.designsystem.*
 import me.shedaniel.nicochannel.core.model.*
 import me.shedaniel.nicochannel.core.network.*
+import me.shedaniel.nicochannel.feature.downloads.OfflineDownloadRepository
 import me.shedaniel.nicochannel.feature.player.PlayerLaunchRequest
 import me.shedaniel.nicochannel.feature.player.PlayerScreen
 import me.shedaniel.nicochannel.feature.player.applyPlayerOrientation
@@ -70,6 +71,7 @@ class MainActivity : ComponentActivity() {
                 network != null && telemetry != null) {
                 NicoChannelApp(
                     repository, settings, sync, session, network, telemetry,
+                    downloads = container.downloads,
                     loginContent = { back ->
                         if (pkce == null) {
                             CrashFallbackScreen(back)
@@ -126,6 +128,7 @@ fun NicoChannelApp(
     networkMonitor: NetworkMonitor,
     telemetry: NetworkTelemetry,
     loginContent: @Composable (onBack: () -> Unit) -> Unit,
+    downloads: OfflineDownloadRepository? = null,
     playerContent: (@Composable (contentCode: String, onBack: () -> Unit, onSettings: () -> Unit) -> Unit)? = null,
 ) {
     val home = viewModel { HomeViewModel(repository, networkMonitor) }
@@ -133,7 +136,9 @@ fun NicoChannelApp(
     val search = viewModel { SearchViewModel(repository, networkMonitor) }
     val prefs = viewModel { SettingsViewModel(settings, session, telemetry, repository) }
     DataBoundary {
-        AppShell(home, channels, search, prefs, syncEngine, loginContent, playerContent)
+        CompositionLocalProvider(LocalDownloads provides downloads) {
+            AppShell(home, channels, search, prefs, syncEngine, loginContent, playerContent)
+        }
     }
 }
 
@@ -160,6 +165,7 @@ private fun AppShell(
             var article by rememberSaveable { mutableStateOf<String?>(null) }
             var articleSource by rememberSaveable { mutableStateOf<Long?>(null) }
             var video by rememberSaveable { mutableStateOf<String?>(null) }
+            var downloadEpoch by rememberSaveable { mutableStateOf<Long?>(null) }
             var minimized by rememberSaveable { mutableStateOf(false) }
             val expanded = video != null && !minimized
             val window = LocalActivity.current?.window
@@ -211,7 +217,7 @@ private fun AppShell(
                     article = null
                     alerts = false
                 }
-                val play: (String) -> Unit = { video = it; minimized = false }
+                val play: (String) -> Unit = { video = it; downloadEpoch = null; minimized = false }
                 val read: (String) -> Unit = { articleSource = channel; article = it }
                 val open: (Long) -> Unit = { channel = it; article = null }
                 val main: @Composable (Int) -> Unit = { index ->
@@ -225,6 +231,10 @@ private fun AppShell(
                         4 -> VideoDirectory(home, channels, live = true, play)
                         5 -> VideoDirectory(home, channels, live = false, play)
                         6 -> Headlines(home)
+                        7 -> DownloadsScreen { row ->
+                            play(row.contentCode)
+                            downloadEpoch = row.downloadedAtEpochMs
+                        }
                         else -> SettingsScreen(prefs, config) { login = true }
                     }
                 }
@@ -238,13 +248,14 @@ private fun AppShell(
                                 Column {
                                     Row(Modifier.fillMaxWidth().padding(horizontal = if (desktop) 20.dp else 8.dp)
                                         .heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        if (nested || tab == 3) IconButton(back) {
+                                        if (nested || tab == 3 || tab == 7) IconButton(back) {
                                             Icon(ImageVector.vectorResource(R.drawable.ic_arrowback), stringResource(R.string.back))
                                         }
                                         val title = when {
                                             alerts -> R.string.notifications
                                             article != null -> R.string.articles
                                             channel != null -> R.string.channels
+                                            tab == 7 -> R.string.downloads
                                             tab == 3 -> R.string.settings
                                             else -> R.string.app_name
                                         }
@@ -263,11 +274,11 @@ private fun AppShell(
                                             Spacer(Modifier.width(20.dp))
                                             PortalNavigation(tab, select, Modifier.weight(1f))
                                         }
-                                        if (signedIn || tab == 3 || connection == ConnectionState.OFFLINE) {
+                                        if (tab != 7 && (signedIn || tab == 3 || connection == ConnectionState.OFFLINE)) {
                                             SyncStatusDot(if (connection == ConnectionState.OFFLINE) SyncStatus.OFFLINE else status) {
                                                 home.runAction { syncEngine.sync() }
                                             }
-                                        } else if (desktop) {
+                                        } else if (desktop && tab != 7) {
                                             Button({ login = true }, shape = MaterialTheme.shapes.small) {
                                                 Text(stringResource(R.string.login))
                                             }
@@ -280,11 +291,20 @@ private fun AppShell(
                                                 }
                                             }) { Icon(ImageVector.vectorResource(R.drawable.ic_notificationsnone), stringResource(R.string.notifications)) }
                                         }
+                                        if (tab != 7 && LocalDownloads.current != null) IconButton({ select(7) }) {
+                                            val active = downloadRows().any { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED }
+                                            BadgedBox(badge = {
+                                                if (active) {
+                                                    val description = stringResource(R.string.download_active)
+                                                    Badge(Modifier.semantics { contentDescription = description })
+                                                }
+                                            }) { Icon(ImageVector.vectorResource(R.drawable.ic_download), stringResource(R.string.downloads)) }
+                                        }
                                         IconButton({ select(3) }) {
                                             Icon(ImageVector.vectorResource(R.drawable.ic_settings), stringResource(R.string.settings))
                                         }
                                     }
-                                    if (!desktop && !nested && tab != 3) PortalNavigation(tab, select, Modifier.fillMaxWidth())
+                                    if (!desktop && !nested && tab != 3 && tab != 7) PortalNavigation(tab, select, Modifier.fillMaxWidth())
                                     HorizontalDivider()
                                 }
                             }) { padding ->
@@ -329,7 +349,7 @@ private fun AppShell(
                     val settings: () -> Unit = { video = null; select(3) }
                     if (playerContent != null) playerContent(code, back, settings)
                     else PlayerScreen(
-                        request = PlayerLaunchRequest(code), onSettings = settings, onBack = { video = null },
+                        request = PlayerLaunchRequest(code, downloadEpochMs = downloadEpoch), onSettings = settings, onBack = { video = null },
                         signedIn = signedIn, onLogin = { login = true },
                         minimized = minimized, onMinimized = { minimized = it },
                         channelRow = { summary ->

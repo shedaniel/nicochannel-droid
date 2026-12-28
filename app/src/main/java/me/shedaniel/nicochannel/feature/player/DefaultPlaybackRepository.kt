@@ -40,9 +40,13 @@ class DefaultPlaybackRepository(
     fun resumePosition(contentCode: String): Long? =
         progress.getLong(contentCode, -1).takeIf { it >= 0 }
 
+    fun saveLocalProgress(contentCode: String, positionMs: Long) {
+        progress.edit().putLong(contentCode, positionMs).apply()
+    }
+
     override suspend fun saveProgress(contentCode: String, positionMs: Long) {
         if (playbackAccount != repository.accountGeneration) return
-        progress.edit().putLong(contentCode, positionMs).apply()
+        saveLocalProgress(contentCode, positionMs)
         if (session.isSignedIn.value) repository.saveWatchProgress(contentCode, positionMs)
     }
 }

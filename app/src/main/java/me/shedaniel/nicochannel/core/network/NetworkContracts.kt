@@ -49,5 +49,6 @@ interface NetworkTelemetry {
 }
 
 interface NetworkMonitor {
+    val isDataSaverActive: StateFlow<Boolean> get() = kotlinx.coroutines.flow.MutableStateFlow(false)
     val connectionState: StateFlow<ConnectionState>
 }

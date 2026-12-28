@@ -1,6 +1,7 @@
 package me.shedaniel.nicochannel
 
 import android.app.Application
+import me.shedaniel.nicochannel.feature.downloads.OfflineDownloadRepository
 import android.content.Context
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
@@ -27,6 +28,7 @@ import me.shedaniel.nicochannel.feature.player.PlaybackRepository
 import okhttp3.OkHttpClient
 
 interface AppContainer {
+    val downloads: OfflineDownloadRepository? get() = null
     val repository: NicoChannelRepository?
     val settings: SettingsRepository?
     val syncEngine: SyncEngine?
@@ -50,7 +52,9 @@ private class ProductionAppContainer(context: Context) : AppContainer {
     private val api = DefaultNicoChannelApiClient(httpClient, auth)
     private val data = NicoChannelData(appContext, api, networkMonitor, applicationScope)
 
-    override val session: AuthSessionManager = data.accountSession(auth)
+    override val downloads = OfflineDownloadRepository(appContext, data.database, data.repository,
+        api, data.settings, networkMonitor, telemetry, applicationScope)
+    override val session: AuthSessionManager = data.accountSession(auth) { downloads.deleteAll() }
     override val repository: NicoChannelRepository = data.repository
     override val settings: SettingsRepository = data.settings
     override val syncEngine: SyncEngine = data.syncEngine

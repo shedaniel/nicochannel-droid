@@ -1,0 +1,192 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+
+package me.shedaniel.nicochannel.feature.downloads
+
+import android.net.Uri
+import androidx.media3.common.C
+import androidx.media3.common.MimeTypes
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.*
+import androidx.media3.datasource.cache.*
+import androidx.media3.exoplayer.offline.DefaultDownloaderFactory
+import androidx.media3.exoplayer.offline.DownloadRequest
+import androidx.media3.exoplayer.scheduler.Requirements
+import androidx.room.Room
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import me.shedaniel.nicochannel.core.data.*
+import me.shedaniel.nicochannel.core.data.DownloadStatus.*
+import me.shedaniel.nicochannel.core.model.*
+import me.shedaniel.nicochannel.core.model.ConnectionState.*
+import me.shedaniel.nicochannel.core.model.VideoQuality.*
+import me.shedaniel.nicochannel.core.network.*
+import me.shedaniel.nicochannel.feature.player.*
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import java.io.IOException
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class DownloadsTest {
+    private val app get() = RuntimeEnvironment.getApplication()
+    private val row = OfflineDownload("v", 7, "動画", "放送局", null, null, 601, P720, true)
+    private val video = VideoSummary("v", 7, title = "動画", durationSeconds = 601, type = ContentType.VOD,
+        isLiveNow = false, isScheduled = false, isMemberOnly = false, hasFreePreview = true,
+        viewCount = null, commentCount = 3, resumePositionMs = 0, isLiked = false, tags = emptyList())
+
+    @Test fun trackCapsAndAudio() {
+        for ((quality, size) in mapOf(P1080 to (1920 to 1080), P720 to (1280 to 720),
+            P480 to (854 to 480), P360 to (640 to 360), AUTO to (Int.MAX_VALUE to Int.MAX_VALUE))) {
+            val tracks = quality.downloadTracks()
+            assertEquals(size, tracks.maxVideoWidth to tracks.maxVideoHeight)
+            assertFalse(C.TRACK_TYPE_VIDEO in tracks.disabledTrackTypes)
+            assertTrue(tracks.forceHighestSupportedBitrate)
+        }
+        assertTrue(C.TRACK_TYPE_VIDEO in AUDIO_ONLY.downloadTracks().disabledTrackTypes)
+        assertFalse(C.TRACK_TYPE_AUDIO in AUDIO_ONLY.downloadTracks().disabledTrackTypes)
+    }
+
+    @Test fun wifiRoamingAndSaver() {
+        val wifi = AppSettings()
+        val cell = wifi.copy(downloadOnWifiOnly = false)
+        val roaming = cell.copy(downloadAllowRoaming = true)
+        assertEquals(Requirements.NETWORK_UNMETERED, downloadPolicy(wifi, WIFI, false).requirements)
+        assertEquals(Requirements.NETWORK, downloadPolicy(cell, CELLULAR, false).requirements)
+        assertTrue(downloadPolicy(wifi, WIFI, true).allowed)
+        assertFalse(downloadPolicy(wifi, CELLULAR, false).allowed)
+        assertTrue(downloadPolicy(cell, CELLULAR, false).allowed)
+        assertFalse(downloadPolicy(cell, ROAMING, false).allowed)
+        assertTrue(downloadPolicy(roaming, ROAMING, false).allowed)
+        for (state in listOf(CELLULAR, ROAMING, OFFLINE)) assertFalse(downloadPolicy(roaming, state, true).allowed)
+        assertFalse(downloadPolicy(roaming, OFFLINE, false).allowed)
+    }
+
+    private suspend fun withDatabase(test: suspend (NicoChannelDatabase) -> Unit) {
+        val db = Room.inMemoryDatabaseBuilder(app, NicoChannelDatabase::class.java).build()
+        try { test(db) } finally { db.close() }
+    }
+
+    @Test fun migrationKeepsVersionOneContent() = runBlocking {
+        // Recreate the v1 schema, which differs only by the new downloads table.
+        val before = NicoChannelDatabase.create(app)
+        before.cache().saveVideos(listOf(VideoEntity("v", 7, video.title, video.json())))
+        before.openHelper.writableDatabase.apply {
+            execSQL("DROP TABLE OfflineDownloadEntity")
+            version = 1
+        }
+        before.close()
+        val after = NicoChannelDatabase.create(app)
+        try {
+            assertEquals(7L, after.cache().videoSite("v"))
+            after.downloads().insert(row)
+            assertEquals(row, after.downloads().get("v"))
+        } finally {
+            after.close()
+        }
+    }
+
+    @Test fun lifecycleRetryAndLateEventAfterDeletion() = runBlocking {
+        withDatabase { db ->
+            val dao = db.downloads()
+            dao.insert(row)
+            assertEquals(QUEUED, dao.observe().first().single().status)
+            for (status in listOf(DOWNLOADING, PAUSED, DOWNLOADING, FAILED, QUEUED, DOWNLOADING, COMPLETED)) {
+                dao.update(row.copy(status = status, errorMessage = if (status == FAILED) "失敗" else null))
+                assertEquals(status, dao.observe().first().single().status)
+            }
+            assertNull(dao.get("v")?.errorMessage)
+            dao.delete("v")
+            dao.update(row)
+            assertTrue(dao.observe().first().isEmpty())
+        }
+    }
+
+    private fun repo(db: NicoChannelDatabase, api: NicoChannelApiClient) =
+        LocalFirstNicoChannelRepository(db, api, RoomMutationQueue(db, "自分", {}), object : NetworkMonitor {
+            override val connectionState = MutableStateFlow(WIFI)
+        }, DataStoreSettingsRepository(app))
+
+    @Test fun fullSnapshotIncludingLastMillisecondSurvivesCacheClear() = runBlocking {
+        val pages = mutableListOf<LongRange>()
+        val api = object : NicoChannelApiClient by DefaultNicoChannelApiClient() {
+            override suspend fun video(contentCode: String) = VideoDetail(video, "説明", allowComments = true,
+                videoVendorId = 2, commentServerSendFlag = true, audioOnly = false)
+            override suspend fun playbackStream(contentCode: String) = PlaybackStream("v", "local", emptyMap(), null)
+            override suspend fun videoComments(contentCode: String, fromMs: Long, toMs: Long): List<DanmakuComment> {
+                pages += fromMs..toMs
+                return listOf(DanmakuComment("$toMs", toMs, "コメント", 0, position = DanmakuPosition.TOP,
+                    colorHex = "#FFFFFF", isSelf = false))
+            }
+        }
+        withDatabase { db ->
+            val repo = repo(db, api)
+            val dao = db.downloads()
+            dao.insert(row)
+            captureSnapshot(row, repo, api) { dao.update(row.copy(danmakuCount = dao.count("v"))) }
+            assertEquals(listOf(0L..299999L, 300000L..599999L, 600000L..601000L), pages)
+            assertEquals(3, dao.get("v")!!.danmakuCount)
+            repo.clearCache()
+            assertEquals("説明", repo.video("v").first()?.description)
+            assertEquals(3, repo.videoComments("v", 0, 601000).first().size)
+            captureSnapshot(row.copy(saveComments = false), repo, api) { fail() }
+            assertEquals(3, pages.size)
+        }
+    }
+
+    @Test fun lockedContentStopsBeforeCommentOrMediaRequests() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""{"data":{"video_page":{"video_delivery_target":{"id":1}}}}"""))
+            val api = DefaultNicoChannelApiClient(baseUrl = server.url("/fc").toString())
+            withDatabase { db ->
+                val result = runCatching { captureSnapshot(row, repo(db, api), api) { fail() } }
+                assertTrue(result.exceptionOrNull().toString(), result.exceptionOrNull() is MemberLockedException)
+                assertEquals(1, server.requestCount)
+            }
+        }
+    }
+
+    @Test fun completedHlsReopensFromCacheWithoutNetworkEvenOnMiss() = runBlocking {
+        val cache = SimpleCache(app.cacheDir.resolve("fixture"), NoOpCacheEvictor(), StandaloneDatabaseProvider(app))
+        try {
+            MockWebServer().use { server ->
+                val manifest = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nclip.ts\n#EXT-X-ENDLIST\n"
+                server.enqueue(MockResponse().setBody(manifest))
+                server.enqueue(MockResponse().setBody("segment"))
+                val uri = Uri.parse(server.url("/vod.m3u8").toString())
+                val request = DownloadRequest.Builder("v", uri).setMimeType(MimeTypes.APPLICATION_M3U8).build()
+                val telemetry = DefaultNetworkTelemetry()
+                val headers = mapOf("Cookie" to "session=fixture", "Origin" to "https://example.org", "Referer" to "https://example.org/")
+                val writer = CacheDataSource.Factory().setCache(cache)
+                    .setUpstreamDataSourceFactory(downloadHttp(headers, telemetry))
+                DefaultDownloaderFactory(writer, java.util.concurrent.Executor { it.run() }).createDownloader(request).download(null)
+                assertEquals(2, server.requestCount)
+                repeat(2) {
+                    val sent = server.takeRequest()
+                    headers.forEach { (name, value) -> assertEquals(value, sent.getHeader(name)) }
+                }
+                assertEquals(2L, telemetry.snapshot.value.counts[TelemetryCategory.DOWNLOADS])
+                assertEquals((manifest.length + 7).toLong(), telemetry.snapshot.value.bytes[TelemetryCategory.DOWNLOADS])
+                val reader = cacheOnly(cache)
+                val source = playbackSource("v", row.copy(status = COMPLETED), { request to reader }) {
+                    error("unexpected playback session")
+                }.invoke()
+                assertEquals("v", source.mediaItem.mediaId)
+                fun read(path: String) = DataSourceInputStream(reader.createDataSource(),
+                    DataSpec(Uri.parse(server.url(path).toString()))).use { it.readBytes().decodeToString() }
+                assertEquals(manifest, read("/vod.m3u8"))
+                assertEquals("segment", read("/clip.ts"))
+                assertTrue(runCatching { read("/missing") }.exceptionOrNull() is IOException)
+                assertEquals(2, server.requestCount)
+            }
+        } finally {
+            cache.release()
+        }
+    }
+}

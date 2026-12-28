@@ -32,4 +32,5 @@ data class DanmakuSettings(
 data class PlayerLaunchRequest(
     val contentCode: String,
     val startPositionMs: Long? = null,
+    val downloadEpochMs: Long? = null,
 )

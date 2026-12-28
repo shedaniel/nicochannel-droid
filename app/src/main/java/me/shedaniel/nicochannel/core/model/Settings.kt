@@ -9,7 +9,7 @@ enum class ThemeMode {
 
 @Serializable
 enum class VideoQuality {
-    AUTO, P144, P240, P360, P480, P720, P1080,
+    AUTO, P144, P240, P360, P480, P720, P1080, AUDIO_ONLY,
 }
 
 @Serializable
@@ -25,4 +25,8 @@ data class AppSettings(
     val danmakuFontScale: Float = 1f,
     val backgroundAudioEnabled: Boolean = true,
     val defaultPlaybackSpeed: Float = 1f,
+    val downloadQuality: VideoQuality = VideoQuality.P720,
+    val downloadOnWifiOnly: Boolean = true,
+    val downloadAllowRoaming: Boolean = false,
+    val downloadDanmaku: Boolean = true,
 )

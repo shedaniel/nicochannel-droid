@@ -4,6 +4,9 @@ import me.shedaniel.nicochannel.R
 import android.content.Context
 import androidx.media3.common.*
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.exoplayer.offline.DownloadRequest
+import me.shedaniel.nicochannel.core.data.DownloadStatus
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import kotlinx.coroutines.*
@@ -11,6 +14,7 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import me.shedaniel.nicochannel.AppContainer
+import me.shedaniel.nicochannel.core.data.OfflineDownload
 import me.shedaniel.nicochannel.core.model.*
 import me.shedaniel.nicochannel.core.network.MemberLockedException
 
@@ -53,6 +57,7 @@ class PlayerController(private val context: Context, private val container: AppC
     private var load: Job? = null
     private var previewSource: (() -> HlsMediaSource)? = null
     private var visible = true
+    private var offline: OfflineDownload? = null
     private var allowedOnce = false
     private var resumeAfterGuard = true
     private var guardedPosition: Long? = null
@@ -76,6 +81,9 @@ class PlayerController(private val context: Context, private val container: AppC
 
     fun open(next: PlayerLaunchRequest) {
         if (request == next && ui.value.error == null && ui.value.blockReason == null) return
+        val continueAt = player.currentPosition.takeIf {
+            request?.contentCode == next.contentCode && player.mediaItemCount > 0 && !player.isCurrentMediaItemLive
+        }
         sessionJob?.cancel()
         load?.cancel()
         save()
@@ -84,10 +92,11 @@ class PlayerController(private val context: Context, private val container: AppC
         previewSource = null
         request = next
         allowedOnce = false
-        guardedPosition = null
+        guardedPosition = continueAt
         resumeAfterGuard = true
         ui.value = PlaybackUi(player = PlayerState(contentCode = next.contentCode, isBuffering = true))
         sessionJob = scope.launch {
+            offline = container.downloads?.completed(next.contentCode)
             var first = true
             combine(container.settings?.settings ?: flowOf(AppSettings()),
                 container.networkMonitor?.connectionState ?: flowOf(ConnectionState.CELLULAR)) { s, n -> s to n }
@@ -116,7 +125,7 @@ class PlayerController(private val context: Context, private val container: AppC
     private fun applyPolicy() {
         if (ui.value.blockReason != null) return
         val next = request ?: return
-        if (QualityCapPolicy.requiresConfirmation(network, settings, allowedOnce)) {
+        if (offline == null && QualityCapPolicy.requiresConfirmation(network, settings, allowedOnce)) {
             if (!ui.value.confirmation) {
                 resumeAfterGuard = player.mediaItemCount == 0 || player.playWhenReady
                 guardedPosition = player.currentPosition.takeIf {
@@ -138,12 +147,11 @@ class PlayerController(private val context: Context, private val container: AppC
         load = scope.launch {
             try {
                 val repo = requireNotNull(container.playback)
-                val stream = repo.stream(next.contentCode)
+                val createSource = playbackSource(next.contentCode, offline, {
+                    val store = requireNotNull(container.downloads)
+                    store.localRequest(next.contentCode) to store.media.localSource()
+                }, repo::stream)
                 ensureActive()
-                val http = DefaultHttpDataSource.Factory().setDefaultRequestProperties(stream.headers)
-                val item = MediaItem.Builder().setMediaId(next.contentCode).setUri(stream.hlsUrl)
-                    .setMimeType(MimeTypes.APPLICATION_M3U8).build()
-                val createSource = { HlsMediaSource.Factory(http).createMediaSource(item) }
                 previewSource = createSource
                 val source = createSource()
                 val start = guardedPosition ?: next.startPositionMs ?: (repo as? DefaultPlaybackRepository)?.resumePosition(next.contentCode)
@@ -162,10 +170,11 @@ class PlayerController(private val context: Context, private val container: AppC
     }
 
     fun quality(value: VideoQuality, audioOnly: Boolean) {
+        val audio = audioOnly || offline?.quality == VideoQuality.AUDIO_ONLY
         val (width, height) = QualityCapPolicy.maxSize(network, settings, value)
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-            .setMaxVideoSize(width, height).setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly).build()
-        ui.update { it.copy(quality = value, audioOnly = audioOnly) }
+            .setMaxVideoSize(width, height).setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audio).build()
+        ui.update { it.copy(quality = value, audioOnly = audio) }
     }
 
     // A paused, low-resolution decoder leaves the active player and audio clock untouched.
@@ -218,10 +227,15 @@ class PlayerController(private val context: Context, private val container: AppC
         val position = player.currentPosition
         if (player.playbackState == Player.STATE_IDLE || lastSave == (code to position)) return
         lastSave = code to position
+        val local = offline != null
         writes.launch {
             writeLock.withLock {
                 try {
-                    withContext(Dispatchers.IO) { container.playback?.saveProgress(code, position) }
+                    withContext(Dispatchers.IO) {
+                        val repo = container.playback
+                        if (local) (repo as? DefaultPlaybackRepository)?.saveLocalProgress(code, position)
+                        else repo?.saveProgress(code, position)
+                    }
                 } catch (_: Exception) {
                     withContext(Dispatchers.Main) { if (lastSave == (code to position)) lastSave = null }
                 }
@@ -258,4 +272,22 @@ class PlayerController(private val context: Context, private val container: AppC
         player.removeListener(this)
         player.release()
     }
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal suspend fun playbackSource(
+    code: String, offline: OfflineDownload?,
+    local: suspend () -> Pair<DownloadRequest, CacheDataSource.Factory>,
+    online: suspend (String) -> PlaybackStream,
+): () -> HlsMediaSource {
+    if (offline?.status == DownloadStatus.COMPLETED) {
+        val (request, cache) = local()
+        val item = request.toMediaItem().buildUpon().setMediaId(code).build()
+        return { HlsMediaSource.Factory(cache).createMediaSource(item) }
+    }
+    val stream = online(code)
+    val http = DefaultHttpDataSource.Factory().setDefaultRequestProperties(stream.headers)
+    val item = MediaItem.Builder().setMediaId(code).setUri(stream.hlsUrl)
+        .setMimeType(MimeTypes.APPLICATION_M3U8).build()
+    return { HlsMediaSource.Factory(http).createMediaSource(item) }
 }

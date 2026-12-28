@@ -13,8 +13,8 @@ android {
         applicationId = "me.shedaniel.nicochannel"
         minSdk = 29
         targetSdk = 35
-        versionCode = providers.gradleProperty("appVersionCode").orNull?.toInt() ?: 1
-        versionName = providers.gradleProperty("appVersionName").getOrElse("0.1.0")
+        versionCode = providers.gradleProperty("appVersionCode").orNull?.toInt() ?: 2
+        versionName = providers.gradleProperty("appVersionName").getOrElse("0.2.0")
     }
 
     val keystorePath = System.getenv("NICOCHANNEL_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
@@ -31,6 +31,8 @@ android {
         }
     }
     testOptions.unitTests.isIncludeAndroidResources = true
+    // The desktop JDK otherwise strips Origin from Media3 requests to the HLS test server.
+    testOptions.unitTests.all { it.systemProperty("sun.net.http.allowRestrictedHeaders", "true") }
     buildFeatures { compose = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

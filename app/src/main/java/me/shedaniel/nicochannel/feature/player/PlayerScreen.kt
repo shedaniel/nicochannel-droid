@@ -75,6 +75,7 @@ fun PlayerScreen(
     val controller by model.controller.collectAsStateWithLifecycle()
     val message by model.message.collectAsStateWithLifecycle()
     val comments by model.comments.collectAsStateWithLifecycle()
+    val offline by model.offlinePlayback.collectAsStateWithLifecycle()
     val detail by model.detail.collectAsStateWithLifecycle()
     LaunchedEffect(request) { model.open(request) }
     DisposableEffect(model) { onDispose { model.detachUi() } }
@@ -182,7 +183,7 @@ fun PlayerScreen(
             }
         }
         val panel: @Composable (Modifier) -> Unit = { size ->
-            CommentPanel(size, detail, comments, ui.player, wide, channelRow, { typing = it }, ctrl.player::seekTo) {
+            CommentPanel(size, detail, comments, ui.player, wide, channelRow.takeUnless { offline }, { typing = it }, ctrl.player::seekTo) {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 model.send(it)
             }
@@ -196,7 +197,7 @@ fun PlayerScreen(
                     Column(Modifier.weight(2f).fillMaxHeight()) {
                         video(Modifier.fillMaxWidth().aspectRatio(16f / 9).clip(MaterialTheme.shapes.medium))
                         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = 16.dp)) {
-                            VideoInfo(detail, channelRow)
+                            VideoInfo(detail, channelRow.takeUnless { offline })
                         }
                     }
                     panel(Modifier.weight(1f).fillMaxHeight()
@@ -289,6 +290,7 @@ private fun VideoInfo(detail: VideoDetail?, channelRow: (@Composable (VideoSumma
     }
     if (channelRow != null) channelRow(detail.summary)
     else detail.summary.siteName?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
+    me.shedaniel.nicochannel.feature.ui.PlayerDownload(detail.summary)
     if (detail.description.isBlank()) return
     var expanded by rememberSaveable(detail.summary.contentCode) { mutableStateOf(false) }
     var overflow by remember(detail.description) { mutableStateOf(false) }

@@ -526,8 +526,10 @@ class LocalFirstTest {
         val defaults = AppSettings(cellularMaxQuality = VideoQuality.P720, danmakuOpacity = .85f,
             backgroundAudioEnabled = true)
         assertEquals(defaults, settings.settings.first())
-        settings.update { it.copy(themeMode = ThemeMode.DARK, danmakuEnabled = false) }
-        assertEquals(defaults.copy(themeMode = ThemeMode.DARK, danmakuEnabled = false),
+        settings.update { it.copy(themeMode = ThemeMode.DARK, danmakuEnabled = false,
+            downloadQuality = VideoQuality.AUDIO_ONLY, downloadOnWifiOnly = false, downloadAllowRoaming = true, downloadDanmaku = false) }
+        assertEquals(defaults.copy(themeMode = ThemeMode.DARK, danmakuEnabled = false,
+            downloadQuality = VideoQuality.AUDIO_ONLY, downloadOnWifiOnly = false, downloadAllowRoaming = true, downloadDanmaku = false),
             DataStoreSettingsRepository(store).settings.first())
     }
 }

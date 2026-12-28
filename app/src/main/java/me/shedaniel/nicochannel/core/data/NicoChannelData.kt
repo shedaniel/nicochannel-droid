@@ -23,9 +23,10 @@ class NicoChannelData(
     val repository = LocalFirstNicoChannelRepository(database, api, queue, network, settings)
     val syncEngine = DefaultSyncEngine(queue, api, network, applicationScope)
 
-    fun accountSession(auth: AuthSessionManager) = object : AuthSessionManager by auth {
+    fun accountSession(auth: AuthSessionManager, clearDownloads: suspend () -> Unit = {}) = object : AuthSessionManager by auth {
         private suspend fun change(update: suspend () -> Unit) = syncEngine.changeAccount {
             queue.changeAccount {
+                clearDownloads()
                 repository.resetAccount()
                 app.getSharedPreferences("playback", Context.MODE_PRIVATE).edit().clear().apply()
                 update()

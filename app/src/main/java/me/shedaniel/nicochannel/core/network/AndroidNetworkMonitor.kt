@@ -14,7 +14,7 @@ class AndroidNetworkMonitor(context: Context) : NetworkMonitor, Closeable {
     private val state = MutableStateFlow(ConnectionState.OFFLINE)
     override val connectionState = state.asStateFlow()
     private val saver = MutableStateFlow(false)
-    val isDataSaverActive = saver.asStateFlow()
+    override val isDataSaverActive = saver.asStateFlow()
     private var current: Network? = null
 
     private fun update(caps: NetworkCapabilities?) {
