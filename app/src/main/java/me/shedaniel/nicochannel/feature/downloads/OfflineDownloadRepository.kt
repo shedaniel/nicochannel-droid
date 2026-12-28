@@ -16,6 +16,17 @@ import me.shedaniel.nicochannel.core.data.DownloadStatus.*
 import me.shedaniel.nicochannel.core.model.*
 import me.shedaniel.nicochannel.core.network.*
 
+// Snapshot preparation and connectivity callbacks can finish after the app backgrounds.
+internal inline fun dispatchDownload(startService: () -> Unit, updateManager: () -> Unit) {
+    try {
+        startService()
+    } catch (error: IllegalStateException) {
+        if (android.os.Build.VERSION.SDK_INT < 31) throw error
+        // Includes ForegroundServiceStartNotAllowedException on Android 12+.
+        updateManager()
+    }
+}
+
 internal data class DownloadPolicy(val requirements: Int, val allowed: Boolean)
 
 internal fun downloadPolicy(settings: AppSettings, connection: ConnectionState, saver: Boolean) =
@@ -73,6 +84,16 @@ class OfflineDownloadRepository(
     private val preparing = mutableMapOf<String, Job>()
     private val lock = Mutex()
     private var allowed = false
+    private val timedOut = MutableStateFlow(false)
+
+    internal fun onServiceTimeout() {
+        timedOut.value = true
+        manager.pauseDownloads()
+    }
+
+    internal fun onAppForeground() {
+        timedOut.value = false
+    }
 
     init {
         scope.launch {
@@ -99,6 +120,8 @@ class OfflineDownloadRepository(
             }.combine(unmet) { policy, missing ->
                 // Apply Media3's metering and connectivity checks to the snapshot phase too.
                 policy.allowed && missing == 0 && manager.notMetRequirements == 0
+            }.combine(timedOut) { permitted, expired ->
+                permitted && !expired
             }.distinctUntilChanged().collect { canRun ->
                 lock.withLock {
                     allowed = canRun
@@ -106,7 +129,8 @@ class OfflineDownloadRepository(
                     downloads.first().filter { it.status != COMPLETED && it.status != FAILED }.forEach { row ->
                         reconcile(row)
                     }
-                    if (allowed) manager.resumeDownloads()
+                    // Reconciliation suspends for database work and can outlive a service timeout.
+                    if (allowed && !timedOut.value) manager.resumeDownloads()
                 }
             }
         }
@@ -149,7 +173,7 @@ class OfflineDownloadRepository(
         lock.withLock {
             val row = dao.get(code)?.takeIf { it.status == FAILED } ?: return@withLock
             // A retry can receive a fresh signed URL. Retire resources keyed by the previous URL first.
-            if (row.mediaUri != null) DownloadService.sendRemoveDownload(context, service, code, true)
+            if (row.mediaUri != null) removeMedia(code)
             reconcile(row.copy(status = QUEUED, mediaUri = null, errorMessage = null, manualPause = false,
                 bytesDownloaded = 0, progressPercent = 0f, totalBytes = -1))
         }
@@ -164,8 +188,13 @@ class OfflineDownloadRepository(
     private suspend fun remove(code: String) {
         preparing.remove(code)?.cancelAndJoin()
         dao.delete(code)
-        DownloadService.sendRemoveDownload(context, service, code, true)
+        removeMedia(code)
     }
+
+    private fun removeMedia(code: String) = dispatchDownload(
+        { DownloadService.sendRemoveDownload(context, service, code, true) },
+        { manager.removeDownload(code) },
+    )
 
     private suspend fun reconcile(row: OfflineDownload) {
         val code = row.contentCode
@@ -182,7 +211,10 @@ class OfflineDownloadRepository(
         }
         dao.update(row.copy(status = QUEUED))
         if (indexed != null) {
-            DownloadService.sendSetStopReason(context, service, code, Download.STOP_REASON_NONE, true)
+            dispatchDownload(
+                { DownloadService.sendSetStopReason(context, service, code, Download.STOP_REASON_NONE, true) },
+                { manager.setStopReason(code, Download.STOP_REASON_NONE) },
+            )
         } else if (preparing[code]?.isActive != true) {
             preparing[code] = scope.launch { prepare(row) }
         }
@@ -202,7 +234,10 @@ class OfflineDownloadRepository(
             lock.withLock {
                 val current = dao.get(code) ?: return
                 dao.update(current.copy(mediaUri = stream.hlsUrl))
-                DownloadService.sendAddDownload(context, service, request, true)
+                dispatchDownload(
+                    { DownloadService.sendAddDownload(context, service, request, true) },
+                    { manager.addDownload(request) },
+                )
             }
         } catch (cancel: CancellationException) {
             throw cancel

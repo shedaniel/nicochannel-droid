@@ -10,6 +10,14 @@ import org.junit.Test
 class DeepLinkTest {
     private val base = "https://nicochannel.jp"
 
+    @Test fun sameArticleSharesTransitionAndSavedStateIdentityAcrossSources() {
+        val current = Page.Article("a1", null)
+        val linked = Page.Article("a1", 7L)
+        assertNotEquals(current, linked)
+        assertEquals(current.key, linked.key)
+        assertNotEquals(current.key, Page.Article("a2", 7L).key)
+    }
+
     @Test fun homeAndChannel() {
         for (path in listOf("", "/", "/portal", "/portal/?from=app")) assertEquals(Link.Home, Link.parse(base + path))
         assertEquals(Link.Channel("my-show_2"), Link.parse("$base/my-show_2/"))

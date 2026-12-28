@@ -70,6 +70,11 @@ import me.shedaniel.nicochannel.feature.player.PlayerKeyHandler.Action
 internal val BoxWithConstraintsScope.widePlayer: Boolean
     get() = maxWidth >= 840.dp || (maxWidth >= 600.dp && maxWidth > maxHeight)
 
+internal enum class LockedPlayerAction { SHOW, CLOSE }
+
+internal fun lockedPlayerAction(minimized: Boolean) =
+    if (minimized) LockedPlayerAction.CLOSE else LockedPlayerAction.SHOW
+
 @Composable
 fun PlayerScreen(
     request: PlayerLaunchRequest,
@@ -109,8 +114,11 @@ fun PlayerScreen(
     val ui by ctrl.state.collectAsStateWithLifecycle()
     val lockedVideo = ui.lockedVideo
     if (lockedVideo != null && lockedVideo.contentCode == request.contentCode) {
-        MemberLockedScreen(lockedVideo, signedIn,
-            onLogin, onBack, { model.open(request, force = true) }, model::videoPageUrl, modifier)
+        when (lockedPlayerAction(minimized)) {
+            LockedPlayerAction.CLOSE -> LaunchedEffect(request) { onBack?.invoke() }
+            LockedPlayerAction.SHOW -> MemberLockedScreen(lockedVideo, signedIn,
+                onLogin, onBack, { model.open(request, force = true) }, model::videoPageUrl, modifier)
+        }
         return
     }
     var full by rememberSaveable(request) { mutableStateOf(false) }

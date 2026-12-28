@@ -2,6 +2,7 @@
 
 package me.shedaniel.nicochannel.feature.downloads
 
+import android.app.Service
 import android.content.Context
 import androidx.media3.common.*
 import androidx.media3.database.StandaloneDatabaseProvider
@@ -94,12 +95,25 @@ private const val CHANNEL = "offline_media"
 
 class NicoDownloadService : DownloadService(202, 1000, CHANNEL, R.string.downloads, 0) {
     private val notifications by lazy { DownloadNotificationHelper(this, CHANNEL) }
-    override fun getDownloadManager() =
-        requireNotNull((application as NicoChannelApplication).container.downloads).media.manager
+    private val repository get() = requireNotNull((application as NicoChannelApplication).container.downloads)
+    override fun getDownloadManager() = repository.media.manager
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopTimedOutDownloads(startId, repository::onServiceTimeout)
+    }
 
     override fun getScheduler() = null
 
     override fun getForegroundNotification(downloads: List<Download>, notMetRequirements: Int) =
         notifications.buildProgressNotification(this, R.drawable.ic_download, null,
             getString(R.string.download_active), downloads, notMetRequirements)
+}
+
+internal fun Service.stopTimedOutDownloads(startId: Int, pause: () -> Unit) {
+    try {
+        pause()
+    } finally {
+        stopForeground(Service.STOP_FOREGROUND_DETACH)
+        stopSelf(startId)
+    }
 }

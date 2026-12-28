@@ -18,11 +18,12 @@ import me.shedaniel.nicochannel.core.data.OfflineDownload
 import me.shedaniel.nicochannel.core.model.*
 import me.shedaniel.nicochannel.core.network.MemberLockedException
 
-internal fun playbackMetadata(title: String, siteName: String?, thumbnailUrl: String?, audioOnly: Boolean) =
+internal fun playbackMetadata(title: String, siteName: String?, thumbnailUrl: String?,
+    audioOnly: Boolean, cacheOnly: Boolean = false) =
     MediaMetadata.Builder()
         .setTitle(title).setDisplayTitle(title)
         .setArtist(siteName).setSubtitle(siteName)
-        .setArtworkUri(thumbnailUrl?.takeIf { it.isNotBlank() }?.let(android.net.Uri::parse))
+        .setArtworkUri(thumbnailUrl?.takeIf { !cacheOnly && it.isNotBlank() }?.let(android.net.Uri::parse))
         .setMediaType(if (audioOnly) MediaMetadata.MEDIA_TYPE_MUSIC else MediaMetadata.MEDIA_TYPE_VIDEO)
         .build()
 
@@ -202,8 +203,9 @@ class PlayerController(private val context: Context, private val container: AppC
         val metadata = playbackMetadata(
             summary?.title ?: offline?.title ?: return,
             summary?.siteName ?: offline?.siteName,
-            summary?.thumbnailUrl ?: offline?.thumbnailUrl,
+            summary?.thumbnailUrl,
             ui.value.audioOnly,
+            cacheOnly = offline != null,
         )
         if (item.mediaMetadata != metadata) {
             // Keep the same HLS URI, stream keys and data source when details arrive late.

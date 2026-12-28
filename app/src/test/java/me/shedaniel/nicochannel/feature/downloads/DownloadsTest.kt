@@ -41,6 +41,25 @@ class DownloadsTest {
         isLiveNow = false, isScheduled = false, isMemberOnly = false, hasFreePreview = true,
         viewCount = null, commentCount = 3, resumePositionMs = 0, isLiked = false, tags = emptyList())
 
+    @Test fun restrictedForegroundStartFallsBackOnce() {
+        var directUpdates = 0
+        dispatchDownload({ throw android.app.ForegroundServiceStartNotAllowedException("background") },
+            { directUpdates++ })
+        assertEquals(1, directUpdates)
+        dispatchDownload({}, { directUpdates++ })
+        assertEquals(1, directUpdates)
+    }
+
+    @Test fun timeoutPausesAndStopsTheService() {
+        val service = org.robolectric.Robolectric.buildService(NicoDownloadService::class.java).get()
+        val shadow = org.robolectric.Shadows.shadowOf(service)
+        var paused = false
+        service.stopTimedOutDownloads(42) { paused = true }
+        assertTrue(paused)
+        assertTrue(shadow.isForegroundStopped)
+        assertEquals(42, shadow.stopSelfId)
+    }
+
     @Test fun trackCapsAndAudio() {
         for ((quality, size) in mapOf(P1080 to (1920 to 1080), P720 to (1280 to 720),
             P480 to (854 to 480), P360 to (640 to 360), AUTO to (Int.MAX_VALUE to Int.MAX_VALUE))) {

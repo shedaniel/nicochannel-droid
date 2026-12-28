@@ -10,6 +10,15 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class PlaybackMetadataTest {
+    @Test fun cacheOnlyPlaybackOmitsRemoteArtworkEvenAfterDetailsArrive() {
+        for (audioOnly in listOf(true, false)) {
+            val data = playbackMetadata("Saved", "Channel", "https://example.com/art.jpg",
+                audioOnly, cacheOnly = true)
+            assertNull(data.artworkUri)
+            assertEquals("Saved", data.title)
+        }
+    }
+
     @Test fun publishesVideoDetails() {
         val data = playbackMetadata("Episode", "Channel", "https://example.com/art.jpg", false)
         assertEquals("Episode", data.title)

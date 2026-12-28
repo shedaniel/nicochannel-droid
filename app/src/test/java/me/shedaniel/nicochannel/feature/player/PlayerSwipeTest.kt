@@ -4,6 +4,11 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlayerSwipeTest {
+    @Test fun minimizingClosesTheMembershipPrompt() {
+        assertEquals(LockedPlayerAction.SHOW, lockedPlayerAction(minimized = false))
+        assertEquals(LockedPlayerAction.CLOSE, lockedPlayerAction(minimized = true))
+    }
+
     @Test fun verticalGesturesDependOnMode() {
         assertEquals(PlayerSwipe.ENTER_FULLSCREEN, classifySwipe(4f, -56f, 56f, false, false))
         assertEquals(PlayerSwipe.EXIT_FULLSCREEN, classifySwipe(0f, 80f, 56f, true, false))

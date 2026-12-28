@@ -49,7 +49,7 @@ import me.shedaniel.nicochannel.feature.player.PlayerScreen
 import me.shedaniel.nicochannel.feature.player.applyPlayerOrientation
 import me.shedaniel.nicochannel.feature.player.widePlayer
 
-private sealed class Page(val key: String) {
+internal sealed class Page(val key: String) {
     data class Primary(val index: Int) : Page("tab$index")
     data class Detail(val id: Long) : Page("channel$id")
     data class Article(val code: String, val sourceId: Long?) : Page("reader$code")
@@ -66,6 +66,11 @@ private val Page.depth get() = when (this) {
 class MainActivity : ComponentActivity() {
     internal var pendingLink by mutableStateOf<PendingLink?>(null)
     private val openLink: (String) -> Unit = { pendingLink = PendingLink(it) }
+
+    override fun onStart() {
+        super.onStart()
+        (application as NicoChannelApplication).container.downloads?.onAppForeground()
+    }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -385,6 +390,7 @@ private fun AppShell(
                                 else -> Page.Primary(tab)
                             }
                             AnimatedContent(route, Modifier.fillMaxSize().padding(padding),
+                                contentKey = Page::key,
                                 transitionSpec = {
                                     val from = initialState
                                     val to = targetState
