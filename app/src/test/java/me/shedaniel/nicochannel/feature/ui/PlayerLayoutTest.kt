@@ -27,6 +27,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import kotlinx.coroutines.flow.MutableStateFlow
 import me.shedaniel.nicochannel.core.data.SyncEngine
+import me.shedaniel.nicochannel.core.model.NotificationItem
 import me.shedaniel.nicochannel.core.model.SyncStatus
 import org.junit.Rule
 import org.junit.Test
@@ -147,6 +148,31 @@ class PlayerLayoutTest {
         compose.onNodeWithContentDescription(label).assertWidthIsAtLeast(276.dp)
         compose.onNodeWithText("10:00:00").assertIsDisplayed()
         compose.onNodeWithText("20:00:00").assertIsDisplayed()
+    }
+
+    @Test fun announcementsTabShowsPlatformNewsWithEmptyPortalHeadlines() {
+        val repo = FakeRepo()
+        val prefs = FakeSettings()
+        val sync = object : SyncEngine {
+            override val status = MutableStateFlow(SyncStatus.IDLE)
+            override suspend fun sync() = Unit
+        }
+        lateinit var tab: String
+        lateinit var retry: String
+        compose.setContent {
+            tab = stringResource(R.string.headlines)
+            retry = stringResource(R.string.retry)
+            NicoChannelApp(repo, prefs, sync, prefs, repo, prefs, loginContent = {}) { _, _, _ -> }
+        }
+        compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.HorizontalScrollAxisRange))
+            .performScrollToNode(hasText(tab))
+        compose.onNodeWithText(tab).performClick()
+        compose.onNodeWithText(retry).performClick()
+        compose.runOnIdle { assertEquals(listOf(false, true), repo.notificationForces) }
+        repo.notificationRows.value = listOf(NotificationItem("42", "Platform maintenance", "Maintenance",
+            "https://nicochannel.jp/portal/notification_detail?id=42", "2026-12-01", isRead = true))
+        compose.onNodeWithText("Platform maintenance").assertIsDisplayed().assertHasClickAction()
+        compose.onNodeWithText(retry).assertDoesNotExist()
     }
 
     @Test fun homeShowsFollowedChannelsAndReactsToUnfollow() {

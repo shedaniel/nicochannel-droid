@@ -304,7 +304,7 @@ private fun AppShell(
                         2 -> SearchScreen(search, channels, open, read, play)
                         4 -> VideoDirectory(home, channels, live = true, play)
                         5 -> VideoDirectory(home, channels, live = false, play)
-                        6 -> Headlines(home)
+                        6 -> NotificationsScreen(home, notifications)
                         7 -> DownloadsScreen { row ->
                             play(row.contentCode)
                             downloadEpoch = row.downloadedAtEpochMs
@@ -408,10 +408,7 @@ private fun AppShell(
                                 }) { page ->
                                 holder.SaveableStateProvider(page.key) {
                                     when (page) {
-                                        Page.Alerts -> {
-                                            LaunchedEffect(Unit) { home.refreshNotifications() }
-                                            NotificationsScreen(notifications) { home.refreshNotifications(force = true) }
-                                        }
+                                        Page.Alerts -> NotificationsScreen(home, notifications)
                                         is Page.Article -> Row {
                                             if (split) {
                                                 Box(Modifier.weight(.42f)) {

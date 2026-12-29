@@ -94,7 +94,12 @@ class HomeViewModel(val repo: NicoChannelRepository, monitor: NetworkMonitor) : 
         }
     }
 
-    fun refreshNotifications(force: Boolean = false) = runAction { repo.refreshNotifications(force) }
+    val refreshingNotifications = MutableStateFlow(false)
+
+    fun refreshNotifications(force: Boolean = false) = runAction {
+        refreshingNotifications.value = true
+        try { repo.refreshNotifications(force) } finally { refreshingNotifications.value = false }
+    }
 
     fun refresh(force: Boolean = true) {
         if (!refreshing.compareAndSet(false, true)) return

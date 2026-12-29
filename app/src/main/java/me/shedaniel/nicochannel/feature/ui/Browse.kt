@@ -161,24 +161,6 @@ internal fun VideoDirectory(home: HomeViewModel, model: ChannelsViewModel, live:
 }
 
 @Composable
-internal fun Headlines(home: HomeViewModel) {
-    val news by home.headlines.observeData(emptyList())
-    LazyColumn(Modifier.fillMaxSize().wrapContentWidth().widthIn(max = 840.dp).fillMaxWidth(),
-        contentPadding = PaddingValues(20.dp)) {
-        item { Heading(R.string.headlines) }
-        items(news) { headline ->
-            Row(Modifier.fillMaxWidth().clickable(onClick = link(headline.url)).padding(vertical = 18.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text(headline.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                Icon(ImageVector.vectorResource(R.drawable.ic_openinnew), null, tint = MaterialTheme.colorScheme.primary)
-            }
-            HorizontalDivider()
-        }
-        if (news.isEmpty()) item { EmptyState { home.refresh() } }
-    }
-}
-
-@Composable
 internal fun ChannelsScreen(model: ChannelsViewModel, selected: Long?, open: (Long) -> Unit,
     read: (Long, String) -> Unit, play: (String) -> Unit, split: Boolean) {
     val all by model.all.observeData(emptyList())
@@ -358,24 +340,38 @@ internal fun SearchScreen(search: SearchViewModel, model: ChannelsViewModel, ope
 }
 
 @Composable
-internal fun NotificationsScreen(items: List<NotificationItem>, retry: () -> Unit) {
-    LazyColumn(Modifier.fillMaxSize().wrapContentWidth().widthIn(max = 840.dp).fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
-        if (items.isEmpty()) item { EmptyState(R.string.no_notifications, retry) }
-        items(items, key = { it.id }) { alert ->
-            val browser = LocalUriHandler.current
-            val click = alert.url?.takeIf { it.toUri().scheme == "https" }?.let { url ->
-                { runCatching { browser.openUri(url) }; Unit }
+internal fun NotificationsScreen(home: HomeViewModel, notifications: List<NotificationItem>) {
+    LaunchedEffect(Unit) { home.refreshNotifications() }
+    val refreshing by home.refreshingNotifications.observe()
+    val retry: () -> Unit = { home.refreshNotifications(force = true) }
+    val headlines by home.headlines.observeData(emptyList())
+    val news = remember(notifications, headlines) {
+        val urls = notifications.mapNotNullTo(mutableSetOf()) { it.url }
+        val extra = headlines.filter { it.url.isBlank() || urls.add(it.url) }.map {
+            NotificationItem("headline/${it.id}", it.title, "", it.url, it.publishedAt.orEmpty(), isRead = true)
+        }
+        (notifications + extra).sortedByDescending { it.createdAt }
+    }
+    val context = LocalContext.current
+    PullToRefreshBox(refreshing, retry, Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize().wrapContentWidth().widthIn(max = 840.dp).fillMaxWidth(),
+            contentPadding = PaddingValues(16.dp)) {
+            if (news.isEmpty() && !refreshing) item { EmptyState(R.string.no_notifications, retry) }
+            items(news, key = { it.id }) { alert ->
+                val click: (() -> Unit)? = alert.url?.takeIf { it.toUri().scheme == "https" }?.let { url ->
+                    { ExternalBrowserHelper.open(context, url) }
+                }
+                Column(Modifier.fillMaxWidth().then(if (click == null) Modifier else Modifier.clickable(onClick = click))
+                    .padding(vertical = 14.dp)) {
+                    if (!alert.isRead) Icon(ImageVector.vectorResource(R.drawable.ic_circle), stringResource(R.string.unread),
+                        Modifier.size(10.dp), tint = MaterialTheme.colorScheme.primary)
+                    Text(alert.title, style = MaterialTheme.typography.titleMedium)
+                    if (alert.body.isNotBlank()) Text(alert.body, style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary)
+                    Text(alert.createdAt, style = MaterialTheme.typography.labelMedium)
+                }
+                HorizontalDivider()
             }
-            Column(Modifier.fillMaxWidth().then(if (click == null) Modifier else Modifier.clickable(onClick = click))
-                .padding(vertical = 14.dp)) {
-                if (!alert.isRead) Icon(ImageVector.vectorResource(R.drawable.ic_circle), stringResource(R.string.unread),
-                    Modifier.size(10.dp), tint = MaterialTheme.colorScheme.primary)
-                Text(alert.title, style = MaterialTheme.typography.titleMedium)
-                if (alert.body.isNotBlank()) Text(alert.body, style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary)
-                Text(alert.createdAt, style = MaterialTheme.typography.labelMedium)
-            }
-            HorizontalDivider()
         }
     }
 }

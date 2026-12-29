@@ -33,7 +33,8 @@ internal class FakeRepo : NicoChannelRepository, NetworkMonitor {
     override fun articles(siteId: Long?) = articleRows
     override fun banners() = flowOf(emptyList<PortalBanner>())
     override fun headlines() = flowOf(emptyList<PortalHeadline>())
-    override fun notifications() = flowOf(emptyList<NotificationItem>())
+    val notificationRows = MutableStateFlow(emptyList<NotificationItem>())
+    override fun notifications() = notificationRows
     override fun profile() = flowOf<UserProfile?>(null)
     override fun channel(siteId: Long) = channelRows.map { ChannelDetail(it.single(), emptyList(), emptyList()) }
     override fun video(contentCode: String) = flowOf<VideoDetail?>(null)
