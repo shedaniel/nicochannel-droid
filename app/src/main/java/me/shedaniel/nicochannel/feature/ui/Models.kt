@@ -7,6 +7,10 @@ import kotlinx.coroutines.flow.*
 import me.shedaniel.nicochannel.core.data.*
 import me.shedaniel.nicochannel.core.model.*
 import me.shedaniel.nicochannel.core.network.*
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeParseException
 
 abstract class ScreenModel : ViewModel() {
     val failed = MutableStateFlow(false)
@@ -22,9 +26,39 @@ abstract class ScreenModel : ViewModel() {
     }
 }
 
-internal fun List<VideoSummary>.directory(live: Boolean): List<VideoSummary> =
-    filter { (it.type == ContentType.LIVE || it.isLiveNow || it.isScheduled) == live }
-        .sortedWith(compareByDescending<VideoSummary> { it.isLiveNow }.thenByDescending { it.displayDate })
+private val broadcastTime = DateTimeFormatter.ISO_DATE_TIME.withZone(ZoneOffset.UTC)
+
+private fun String.broadcastInstant(): Instant? = try {
+    // API timestamps are UTC without a suffix. Cached entries may include an offset.
+    Instant.from(broadcastTime.parse(if (length == 10) "${this}T00:00" else replace(' ', 'T')))
+} catch (_: DateTimeParseException) {
+    null
+}
+
+internal fun sortLiveStreams(streams: List<VideoSummary>, now: Instant = Instant.now()): List<VideoSummary> {
+    data class Broadcast(val video: VideoSummary, val date: Instant?, val group: Int)
+
+    return streams.map { video ->
+        val date = video.displayDate?.broadcastInstant()
+        val group = when {
+            video.isLiveNow -> 0
+            video.isScheduled || date?.isAfter(now) == true -> 1
+            else -> 2
+        }
+        Broadcast(video, date, group)
+    }.sortedWith(compareBy<Broadcast> { it.group }
+        .thenBy { it.date == null }
+        .thenBy { if (it.group == 1) it.date else null }
+        .thenByDescending { it.date }
+        .thenBy { it.video.contentCode })
+        .map { it.video }
+}
+
+internal fun List<VideoSummary>.directory(live: Boolean): List<VideoSummary> {
+    // Room stores one summary per code even when both feeds include the same archive.
+    val items = filter { it.isLiveArchive || (it.type == ContentType.LIVE || it.isLiveNow || it.isScheduled) == live }
+    return if (live) sortLiveStreams(items) else items.sortedByDescending { it.displayDate }
+}
 
 internal data class HomeFeed(
     val following: List<ChannelSummary>,

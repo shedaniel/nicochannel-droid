@@ -10,6 +10,7 @@ import okhttp3.mockwebserver.*
 import me.shedaniel.nicochannel.feature.player.PlaybackUi
 import me.shedaniel.nicochannel.feature.player.PlaybackBlockReason
 import me.shedaniel.nicochannel.feature.player.failed
+import me.shedaniel.nicochannel.feature.ui.directory
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.rules.TemporaryFolder
@@ -168,14 +169,27 @@ class NetworkTest {
     }
 
     @Test fun siteVideosAndJcloud() = runBlocking {
-        reply(""""video_pages":{"list":[{"content_code":"vod"}]}""")
+        reply(""""video_pages":{"list":[{"content_code":"vod"},{"content_code":"past","live_finished_at":"yesterday"}]}""")
         reply(""""video_pages":{"list":[{"content_code":"live","live_started_at":"today"}]}""")
+        reply(""""video_pages":{"list":[{"content_code":"next","live_scheduled_start_at":"tomorrow"}]}""")
+        reply(""""video_pages":{"list":[{"content_code":"past","live_started_at":"yesterday","live_finished_at":"yesterday"}]}""")
         reply(""""video_page":{"video_vendor_id":1,"video_stream":{"authenticated_url":"https://cdn.example/index.m3u8?session_id={session_id}"}}""")
         reply(""""session_id":"abc" """)
-        assertTrue(api.videos(42, 1).last().isLiveNow)
+        val videos = api.videos(42, 1)
+        assertTrue(videos.single { it.contentCode == "live" }.isLiveNow)
+        assertTrue(videos.single { it.contentCode == "next" }.isScheduled)
+        val archive = videos.single { it.contentCode == "past" }
+        assertTrue(archive in videos.directory(live = true))
+        assertTrue(archive in videos.directory(live = false))
+        assertEquals("42", next().getHeader("fc_site_id"))
+        for (type in 1..3) {
+            val request = next()
+            assertEquals("42", request.getHeader("fc_site_id"))
+            assertEquals("/fc/fanclub_sites/42/live_pages?page=1&per_page=24&live_type=$type", request.path)
+        }
         api.video("vod")
         assertEquals("https://cdn.example/index.m3u8?session_id=abc", api.playbackStream("vod").hlsUrl)
-        repeat(3) { assertEquals("42", next().getHeader("fc_site_id")) }
+        assertEquals("42", next().getHeader("fc_site_id"))
         val post = next()
         assertEquals("POST", post.method)
         assertEquals("{}", post.body.readUtf8())

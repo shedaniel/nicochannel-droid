@@ -69,6 +69,7 @@ internal fun JsonObject.videoSummary(defaultSite: Long, live: Boolean = false, c
         aggregate.num("total_views"), aggregate.num("number_of_comments"),
         (obj("user_video_play_history").num("playback_time", "play_time") ?: 0) * 1000,
         flag("is_liked"), rows("video_tags").mapNotNull { it.str("tag") }, str("is_liked") != null,
+        isLiveArchive = finished,
     )
 }
 

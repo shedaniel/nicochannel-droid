@@ -128,9 +128,13 @@ class DefaultNicoChannelApiClient(
     }
 
     suspend fun liveVideos(siteId: Long?, page: Int): List<VideoSummary> {
-        val rows = if (siteId == null) contents(page, 1) else
-            api("fanclub_sites/$siteId/live_pages?page=$page&per_page=24&live_type=1", CHANNEL, siteId)
-                .rows("video_pages", "live_pages")
+        val rows = if (siteId == null) contents(page, 1) else {
+            // Channel live_pages separates current, scheduled and archived broadcasts.
+            (1..3).flatMap { type ->
+                api("fanclub_sites/$siteId/live_pages?page=$page&per_page=24&live_type=$type", CHANNEL, siteId)
+                    .rows("video_pages", "live_pages")
+            }
+        }
         return rows.map { rememberVideo(it, siteId, true) }
     }
 

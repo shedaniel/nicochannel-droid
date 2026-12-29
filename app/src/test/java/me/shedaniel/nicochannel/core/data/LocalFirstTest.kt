@@ -12,7 +12,10 @@ import me.shedaniel.nicochannel.core.model.*
 import me.shedaniel.nicochannel.core.model.MutationType.*
 import me.shedaniel.nicochannel.core.network.*
 import me.shedaniel.nicochannel.feature.player.*
+import me.shedaniel.nicochannel.feature.ui.directory
 import me.shedaniel.nicochannel.feature.ui.homeFeed
+import me.shedaniel.nicochannel.feature.ui.sortLiveStreams
+import java.time.Instant
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.*
@@ -449,6 +452,36 @@ class LocalFirstTest {
         assertEquals(SyncStatus.IDLE, engine.status.value)
         advanceTimeBy(86_400_000)
         assertEquals(2, calls.size)
+    }
+
+    @Test fun liveDirectoriesOrderCachedBroadcastsByProximity() = runTest {
+        val base = Instant.now()
+        fun stream(code: String, hours: Long) = video.copy(contentCode = code, type = ContentType.LIVE,
+            displayDate = base.plusSeconds(hours * 3600).toString(), isScheduled = hours > 0)
+        val active = stream("Live Now", -1).copy(isLiveNow = true, liveObservedAtEpochMs = now)
+        val rows = listOf(stream("+2w", 14 * 24), stream("Last Year", -365 * 24), active,
+            stream("Yesterday", -24), stream("+1h", 1))
+        videoRows.value = rows.map { it.json() }
+        val cached = repo.videos(7).first()
+        val expected = listOf("Live Now", "+1h", "+2w", "Yesterday", "Last Year")
+        assertEquals(expected, cached.directory(live = true).map { it.contentCode })
+        assertEquals(expected, homeFeed(emptyList(), emptyList(), cached).streams.map { it.contentCode })
+    }
+
+    @Test fun liveOrderUsesUtcDatesAndBreaksTiesByCode() {
+        fun stream(code: String, date: String?) = video.copy(contentCode = code, type = ContentType.LIVE, displayDate = date)
+        val rows = listOf(
+            stream("later", "2026-12-30 04:00:00"),
+            stream("b", "2026-12-30T12:00:00+09:00"),
+            stream("a", "2026-12-30 03:00:00"),
+            stream("older", "2026-12-29 23:00:00").copy(isLiveNow = true),
+            stream("newer", "2026-12-30 00:30:00").copy(isLiveNow = true),
+            stream("unknown", null),
+            stream("archive", "2026-12-29"),
+        )
+        val sorted = sortLiveStreams(rows, Instant.parse("2026-12-30T01:00:00Z"))
+        assertEquals(listOf("newer", "older", "a", "b", "later", "archive", "unknown"),
+            sorted.map { it.contentCode })
     }
 
     @Test fun oldCachedLiveFlagsCannotOutrankNewerStreams() = runTest {
