@@ -22,6 +22,8 @@ import me.shedaniel.nicochannel.core.model.ConnectionState.*
 import me.shedaniel.nicochannel.core.model.VideoQuality.*
 import me.shedaniel.nicochannel.core.network.*
 import me.shedaniel.nicochannel.feature.player.*
+import me.shedaniel.nicochannel.feature.ui.CardDownloadAction.*
+import me.shedaniel.nicochannel.feature.ui.cardDownloadActions
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.*
@@ -40,6 +42,26 @@ class DownloadsTest {
     private val video = VideoSummary("v", 7, title = "動画", durationSeconds = 601, type = ContentType.VOD,
         isLiveNow = false, isScheduled = false, isMemberOnly = false, hasFreePreview = true,
         viewCount = null, commentCount = 3, resumePositionMs = 0, isLiked = false, tags = emptyList())
+
+    @Test fun onlyOneMediaDownloadRunsAtATime() {
+        val media = MediaDownloads(app, DefaultNetworkTelemetry())
+        try {
+            assertEquals(1, media.manager.maxParallelDownloads)
+        } finally {
+            media.manager.release()
+        }
+    }
+
+    @Test fun longPressActionsFollowDownloadState() {
+        assertEquals(listOf(DOWNLOAD), cardDownloadActions(null, video))
+        for (status in listOf(QUEUED, DOWNLOADING, PAUSED)) {
+            assertEquals(listOf(CANCEL), cardDownloadActions(status, video))
+        }
+        assertEquals(listOf(PLAY, DELETE), cardDownloadActions(COMPLETED, video))
+        assertEquals(listOf(RETRY, DELETE), cardDownloadActions(FAILED, video))
+        assertTrue(cardDownloadActions(null, video.copy(isLiveNow = true)).isEmpty())
+        assertTrue(cardDownloadActions(null, video.copy(isScheduled = true)).isEmpty())
+    }
 
     @Test fun restrictedForegroundStartFallsBackOnce() {
         var directUpdates = 0

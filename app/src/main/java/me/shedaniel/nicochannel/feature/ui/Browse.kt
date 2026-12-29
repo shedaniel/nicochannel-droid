@@ -29,6 +29,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle as observe
 import me.shedaniel.nicochannel.R
+import me.shedaniel.nicochannel.core.data.DownloadStatus
+import me.shedaniel.nicochannel.core.data.OfflineDownload
 import me.shedaniel.nicochannel.core.designsystem.*
 import me.shedaniel.nicochannel.core.model.*
 
@@ -383,5 +385,70 @@ internal fun ArticleList(id: Long, model: ChannelsViewModel, read: (String) -> U
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         items(articles, key = { it.articleCode }) { ArticleRow(it, read) }
         if (articles.isEmpty()) item { EmptyState { model.runAction { model.repo.refreshChannel(id, force = true) } } }
+    }
+}
+
+internal val LocalPlayDownload = compositionLocalOf<((OfflineDownload) -> Unit)?> { null }
+
+internal enum class CardDownloadAction { DOWNLOAD, CANCEL, PLAY, DELETE, RETRY }
+
+internal fun cardDownloadActions(status: DownloadStatus?, video: VideoSummary): List<CardDownloadAction> =
+    when (status) {
+        null -> if (video.isLiveNow || video.isScheduled) emptyList() else listOf(CardDownloadAction.DOWNLOAD)
+        DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING, DownloadStatus.PAUSED -> listOf(CardDownloadAction.CANCEL)
+        DownloadStatus.COMPLETED -> listOf(CardDownloadAction.PLAY, CardDownloadAction.DELETE)
+        DownloadStatus.FAILED -> listOf(CardDownloadAction.RETRY, CardDownloadAction.DELETE)
+    }
+
+@Composable
+internal fun VideoActionsSheet(video: VideoSummary, model: ChannelsViewModel, play: (String) -> Unit, dismiss: () -> Unit) {
+    val store = LocalDownloads.current
+    val playDownload = LocalPlayDownload.current
+    val code = video.contentCode
+    ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(video.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+            HorizontalDivider()
+            if (store != null) {
+                // Wait for Room before offering an action on a potentially saved video.
+                val rows by store.downloads.observe(initialValue = null)
+                val row = rows?.find { it.contentCode == code }
+                if (rows == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                else for (action in cardDownloadActions(row?.status, video)) {
+                    when (action) {
+                        CardDownloadAction.DOWNLOAD -> FilledTonalButton({
+                            store.enqueue(video)
+                            dismiss()
+                        }, Modifier.fillMaxWidth()) {
+                            Icon(ImageVector.vectorResource(R.drawable.ic_download), null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.downloads))
+                        }
+                        CardDownloadAction.CANCEL -> TextButton({ store.delete(code); dismiss() }) {
+                            Text(stringResource(R.string.download_cancel))
+                        }
+                        CardDownloadAction.PLAY -> FilledTonalButton({
+                            if (playDownload != null) playDownload(requireNotNull(row)) else play(code)
+                            dismiss()
+                        }, Modifier.fillMaxWidth()) {
+                            Icon(ImageVector.vectorResource(R.drawable.ic_playarrow), null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.download_play))
+                        }
+                        CardDownloadAction.DELETE -> DeleteButton(R.string.download_delete) { store.delete(code); dismiss() }
+                        CardDownloadAction.RETRY -> TextButton({ store.retry(code); dismiss() }) {
+                            Text(stringResource(R.string.retry))
+                        }
+                    }
+                }
+            }
+            TextButton({ model.like(video); dismiss() }) {
+                Icon(ImageVector.vectorResource(if (video.isLiked) R.drawable.ic_favorite else R.drawable.ic_favoriteborder), null)
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(if (video.isLiked) R.string.unlike else R.string.like))
+            }
+            Spacer(Modifier.height(8.dp))
+        }
     }
 }

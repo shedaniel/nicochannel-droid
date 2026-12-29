@@ -140,10 +140,23 @@ internal fun cardBorder() = BorderStroke(1.dp, MaterialTheme.colorScheme.outline
 @Composable
 internal fun cardColors() = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun VideoCard(video: VideoSummary, model: ChannelsViewModel, play: (String) -> Unit, channelName: String? = null) {
     val large = LocalDensity.current.fontScale > 1.3f
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { play(video.contentCode) }) {
+    val feedback = LocalHapticFeedback.current
+    var showActions by remember(video.contentCode) { mutableStateOf(false) }
+    if (showActions) VideoActionsSheet(video, model, play) { showActions = false }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).combinedClickable(
+        onClickLabel = stringResource(R.string.player_play),
+        onClick = { play(video.contentCode) },
+        onLongClickLabel = stringResource(R.string.video_actions),
+        hapticFeedbackEnabled = false,
+        onLongClick = {
+            feedback.performHapticFeedback(HapticFeedbackType.LongPress)
+            showActions = true
+        },
+    )) {
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
             AsyncImage(video.thumbnailUrl, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
             FlowRow(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.SpaceBetween) {

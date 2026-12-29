@@ -294,6 +294,10 @@ private fun AppShell(
                         }
                     }
                 }
+                val playDownload: (OfflineDownload) -> Unit = { row ->
+                    play(row.contentCode)
+                    downloadEpoch = row.downloadedAtEpochMs
+                }
                 val main: @Composable (Int) -> Unit = { index ->
                     when (index) {
                         0 -> HomeScreen(home, channels, play, open)
@@ -305,10 +309,7 @@ private fun AppShell(
                         4 -> VideoDirectory(home, channels, live = true, play)
                         5 -> VideoDirectory(home, channels, live = false, play)
                         6 -> NotificationsScreen(home, notifications)
-                        7 -> DownloadsScreen { row ->
-                            play(row.contentCode)
-                            downloadEpoch = row.downloadedAtEpochMs
-                        }
+                        7 -> DownloadsScreen(playDownload)
                         else -> SettingsScreen(prefs, config) { login = true }
                     }
                 }
@@ -406,22 +407,24 @@ private fun AppShell(
                                             (scaleOut(targetScale = .95f) + fadeOut())
                                     }
                                 }) { page ->
-                                holder.SaveableStateProvider(page.key) {
-                                    when (page) {
-                                        Page.Alerts -> NotificationsScreen(home, notifications)
-                                        is Page.Article -> Row {
-                                            if (split) {
-                                                Box(Modifier.weight(.42f)) {
-                                                    if (page.sourceId != null) {
-                                                        ArticleList(page.sourceId, channels) { article = it }
-                                                    } else main(2)
+                                CompositionLocalProvider(LocalPlayDownload provides playDownload) {
+                                    holder.SaveableStateProvider(page.key) {
+                                        when (page) {
+                                            Page.Alerts -> NotificationsScreen(home, notifications)
+                                            is Page.Article -> Row {
+                                                if (split) {
+                                                    Box(Modifier.weight(.42f)) {
+                                                        if (page.sourceId != null) {
+                                                            ArticleList(page.sourceId, channels) { article = it }
+                                                        } else main(2)
+                                                    }
+                                                    VerticalDivider()
                                                 }
-                                                VerticalDivider()
+                                                Box(Modifier.weight(.58f)) { ReaderScreen(page.code, channels) }
                                             }
-                                            Box(Modifier.weight(.58f)) { ReaderScreen(page.code, channels) }
+                                            is Page.Detail -> ChannelScreen(page.id, channels, read, play)
+                                            is Page.Primary -> main(page.index)
                                         }
-                                        is Page.Detail -> ChannelScreen(page.id, channels, read, play)
-                                        is Page.Primary -> main(page.index)
                                     }
                                 }
                             }

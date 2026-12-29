@@ -61,7 +61,7 @@ internal class MediaDownloads(private val context: Context, private val telemetr
         val headers = request.data.decodeToString().decode<Map<String, String>>()
         val source = CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(downloadHttp(headers, telemetry))
         DefaultDownloaderFactory(source, executor).createDownloader(request)
-    }
+    }.apply { maxParallelDownloads = 1 }
 
     fun localSource() = cacheOnly(cache)
     val storedBytes get() = cache.cacheSpace

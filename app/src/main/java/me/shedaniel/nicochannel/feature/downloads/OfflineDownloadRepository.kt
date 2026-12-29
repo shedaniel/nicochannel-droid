@@ -82,6 +82,8 @@ class OfflineDownloadRepository(
     private val manager get() = media.manager
     private val service = NicoDownloadService::class.java
     private val preparing = mutableMapOf<String, Job>()
+    // Keep FIFO snapshot work separate so pause/delete can still cancel a waiting or active job.
+    private val preparationLock = Mutex()
     private val lock = Mutex()
     private var allowed = false
     private val timedOut = MutableStateFlow(false)
@@ -126,7 +128,7 @@ class OfflineDownloadRepository(
                 lock.withLock {
                     allowed = canRun
                     if (!allowed) manager.pauseDownloads()
-                    downloads.first().filter { it.status != COMPLETED && it.status != FAILED }.forEach { row ->
+                    downloads.first().asReversed().filter { it.status != COMPLETED && it.status != FAILED }.forEach { row ->
                         reconcile(row)
                     }
                     // Reconciliation suspends for database work and can outlive a service timeout.
@@ -216,7 +218,9 @@ class OfflineDownloadRepository(
                 { manager.setStopReason(code, Download.STOP_REASON_NONE) },
             )
         } else if (preparing[code]?.isActive != true) {
-            preparing[code] = scope.launch { prepare(row) }
+            preparing[code] = scope.launch {
+                preparationLock.withLock { prepare(row) }
+            }
         }
     }
 

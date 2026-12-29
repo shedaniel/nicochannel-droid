@@ -137,6 +137,7 @@ internal fun DownloadsScreen(play: (OfflineDownload) -> Unit) {
                             verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Pill(qualityName(row.quality))
                             if (row.saveComments) Pill(stringResource(R.string.download_comments, row.danmakuCount))
+                            if (row.status == QUEUED) Pill(stringResource(R.string.download_queued))
                             if (row.manualPause) Pill(stringResource(R.string.download_paused))
                         }
                         if (!saved) LinearProgressIndicator({ row.progressPercent / 100f }, Modifier.fillMaxWidth())
