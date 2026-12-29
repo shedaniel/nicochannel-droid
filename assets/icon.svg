@@ -1,8 +1,46 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="18 18 72 72">
-  <rect x="18" y="18" width="72" height="72" rx="16" fill="#5D54C0"/>
-  <path d="M41 29 52 40 63 29" fill="none" stroke="white" stroke-width="4" stroke-linecap="round"/>
-  <rect x="27" y="37" width="50" height="36" rx="9" fill="white"/>
-  <rect x="32" y="42" width="40" height="26" rx="5" fill="#5D54C0"/>
-  <path d="M46 46 61 55 46 64Z" fill="#FFFAF4"/>
-  <path d="M68 58h6v7h7v6h-7v7h-6v-7h-7v-6h7Z" fill="#F15BA6" stroke="#5D54C0" stroke-width="2"/>
+  <title>Danmaku Live</title>
+  <defs>
+    <clipPath id="mask">
+      <rect x="18" y="18" width="72" height="72" rx="16"/>
+    </clipPath>
+    <radialGradient id="midnight">
+      <stop stop-color="#141326"/>
+      <stop offset="1" stop-color="#0C0B20"/>
+    </radialGradient>
+    <linearGradient id="violet">
+      <stop stop-color="#C574F4" stop-opacity="0"/>
+      <stop offset="1" stop-color="#C574F4"/>
+    </linearGradient>
+    <linearGradient id="cyan">
+      <stop stop-color="#27C8E5" stop-opacity="0"/>
+      <stop offset="1" stop-color="#27C8E5"/>
+    </linearGradient>
+    <linearGradient id="pink">
+      <stop stop-color="#F15BA6" stop-opacity="0"/>
+      <stop offset="1" stop-color="#F15BA6"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-100%" width="160%" height="300%">
+      <feGaussianBlur stdDeviation="3"/>
+    </filter>
+    <g id="trails">
+      <rect x="21" y="31" width="27" height="4" rx="2" fill="url(#violet)"/>
+      <rect x="57" y="31" width="13" height="4" rx="2" fill="url(#cyan)"/>
+      <rect x="9" y="41" width="32" height="4" rx="2" fill="url(#cyan)"/>
+      <rect x="64" y="41" width="24" height="4" rx="2" fill="url(#pink)"/>
+      <rect x="2" y="52" width="30" height="4" rx="2" fill="url(#violet)"/>
+      <rect x="76" y="52" width="28" height="4" rx="2" fill="url(#cyan)"/>
+      <rect x="15" y="63" width="29" height="4" rx="2" fill="url(#pink)"/>
+      <rect x="66" y="63" width="31" height="4" rx="2" fill="url(#violet)"/>
+      <rect x="32" y="73" width="20" height="4" rx="2" fill="url(#cyan)"/>
+      <rect x="57" y="73" width="20" height="4" rx="2" fill="url(#pink)"/>
+    </g>
+  </defs>
+  <g clip-path="url(#mask)">
+    <rect width="108" height="108" fill="url(#midnight)"/>
+    <use href="#trails" opacity=".55" filter="url(#glow)"/>
+    <use href="#trails"/>
+    <path transform="translate(54 54) scale(1.41667)" fill="white"
+          d="M-2-12H2Q4-12 4-10V-4H10Q12-4 12-2V2Q12 4 10 4H4V10Q4 12 2 12H-2Q-4 12-4 10V4H-10Q-12 4-12 2V-2Q-12-4-10-4H-4V-10Q-4-12-2-12Z"/>
+  </g>
 </svg>
