@@ -25,7 +25,7 @@
     <string name="follow">フォロー</string>
     <string name="live_now">ライブ中</string>
     <string name="live">LIVE</string>
-    <string name="latest">新着動画</string>
+    <string name="latest">新着動画・おすすめ</string>
     <string name="headlines">お知らせ</string>
     <string name="videos">動画</string>
     <string name="lives">生放送</string>
@@ -117,7 +117,9 @@
     <string name="discovery">気になるキーワードで探そう</string>
     <string name="no_comments">まだコメントがありません</string>
     <string name="preview">一部無料</string>
-    <string name="followed_channels">フォロー中のチャンネル</string>
+    <string name="followed_channels">フォロー中</string>
+    <string name="from_follows">フォロー中の新着</string>
+    <string name="live_upcoming">生放送・配信予定</string>
     <string name="expand_video">プレーヤーを開く</string>
     <string name="close_video">再生を終了</string>
     <string name="site_directory">サイト一覧</string>

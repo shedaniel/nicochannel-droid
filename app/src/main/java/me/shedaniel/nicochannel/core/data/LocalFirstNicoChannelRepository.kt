@@ -4,6 +4,8 @@ import androidx.room.withTransaction
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
 import me.shedaniel.nicochannel.core.model.*
 import me.shedaniel.nicochannel.core.model.MutationType.*
@@ -92,14 +94,29 @@ class LocalFirstNicoChannelRepository internal constructor(
     override fun channel(siteId: Long) = combine(cache.channel(siteId), states) { row, local ->
         row?.detail?.decode<ChannelDetail>()?.copy(summary = local.channel(row.summary.decode()))
     }
+    // Older cache versions persisted LIVE indefinitely. Only promote recently confirmed broadcasts.
+    private fun VideoSummary.withFreshLiveStatus(now: Long): VideoSummary =
+        if (isLiveNow && !policy.fresh(liveObservedAtEpochMs, now, policy.portalMs)) {
+            copy(type = ContentType.LIVE, isLiveNow = false)
+        } else this
+
     override fun videos(siteId: Long?) = combine(cache.videos(siteId), states) { rows, local ->
-        rows.map { local.video(it.decode()) }
+        // Dates are stored inside the serialized summary, including on pre-upgrade rows.
+        val now = clock()
+        rows.map { local.video(it.decode()).withFreshLiveStatus(now) }.sortedByDescending { it.displayDate }
+    }
+    override fun portalVideos() = combine(cache.portalVideos(), states) { rows, local ->
+        val now = clock()
+        rows.map { row ->
+            val video = local.video(row.data.decode()).withFreshLiveStatus(now)
+            if (row.stream) video.copy(type = ContentType.LIVE) else video
+        }.sortedByDescending { it.displayDate }
     }
     override fun video(contentCode: String) = combine(cache.video(contentCode), states) { row, local ->
         row?.detail?.decode<VideoDetail>()?.copy(summary = local.video(row.summary.decode()))
     }
     override fun articles(siteId: Long?) = combine(cache.articles(siteId), states) { rows, local ->
-        rows.map { local.article(it.decode()) }
+        rows.map { local.article(it.decode()) }.sortedByDescending { it.publishedAt }
     }
     override fun article(articleCode: String) = combine(cache.article(articleCode), states) { row, local ->
         row?.detail?.decode<ArticleDetail>()?.copy(summary = local.article(row.summary.decode()))
@@ -174,7 +191,10 @@ class LocalFirstNicoChannelRepository internal constructor(
             cachedBookmarks[row.articleCode]?.let { row.copy(isBookmarked = it) } ?: row
         }
         cache.saveChannels(channels.map { ChannelEntity(it.id, "${it.name} ${it.description}", it.json()) })
-        cache.saveVideos(videos.map { VideoEntity(it.contentCode, it.siteId, it.title, it.json()) })
+        cache.saveVideos(videos.map {
+            val summary = if (it.isLiveNow) it.copy(liveObservedAtEpochMs = started) else it
+            VideoEntity(it.contentCode, it.siteId, it.title, summary.json())
+        })
         cache.saveArticles(articles.map { ArticleEntity(it.articleCode, it.siteId, "${it.title} ${it.excerpt.orEmpty()}", it.json()) })
         // Retire only fields acknowledged before the request started. Pending writes always win.
         queue.dao.retire(FOLLOW_CHANNEL, channels.filter { it.followStateKnown }.map { it.id.toString() }, started)
@@ -222,18 +242,46 @@ class LocalFirstNicoChannelRepository internal constructor(
             }
         },
         {
-            refresh("channels", policy.portalMs, force, { api.channels(1) }) { rows, start ->
-                save(SearchResults(rows, emptyList(), emptyList()), start)
+            try {
+                refresh("channels", policy.portalMs, force, { api.channels(1) }) { rows, start ->
+                    save(SearchResults(rows, emptyList(), emptyList()), start)
+                }
+            } finally {
+                if (online && currentCoroutineContext().isActive) refreshFollowedVideos(force)
             }
         },
         { refreshVideos(null, force) },
         { refreshArticles(null, force) },
     )
 
+    private suspend fun refreshFollowedVideos(force: Boolean) {
+        val follows = channels().first().filter { it.isFollowing }.sortedByDescending { it.isLiveNow }.take(6)
+        val permits = Semaphore(3)
+        supervisorScope {
+            follows.map { channel ->
+                async {
+                    permits.withPermit {
+                        try {
+                            refreshVideos(channel.id, force)
+                        } catch (_: IOException) {
+                            // Keep this channel's cached cards and retry on the next refresh.
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
+    }
+
     private suspend fun refreshVideos(siteId: Long?, force: Boolean) =
         refresh("videos/$siteId", if (siteId == null) policy.portalMs else policy.channelMs, force,
             { api.videos(siteId, 1) }) { rows, start ->
             save(SearchResults(emptyList(), rows, emptyList()), start)
+            if (siteId == null) {
+                cache.clearPortalVideos()
+                cache.insertPortalVideos(rows.distinctBy { it.contentCode }.mapIndexed { index, video ->
+                    PortalVideoEntity(video.contentCode, index, video.type == ContentType.LIVE)
+                })
+            }
         }
 
     private suspend fun refreshArticles(siteId: Long?, force: Boolean) =
@@ -337,6 +385,7 @@ class LocalFirstNicoChannelRepository internal constructor(
             clearHeadlines()
             clearChannels()
             clearChannelDetails()
+            clearPortalVideos()
             clearVideos()
             clearVideoDetails()
             clearArticles()

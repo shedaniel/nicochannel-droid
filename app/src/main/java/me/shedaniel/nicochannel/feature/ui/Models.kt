@@ -22,9 +22,33 @@ abstract class ScreenModel : ViewModel() {
     }
 }
 
+internal fun List<VideoSummary>.directory(live: Boolean): List<VideoSummary> =
+    filter { (it.type == ContentType.LIVE || it.isLiveNow || it.isScheduled) == live }
+        .sortedWith(compareByDescending<VideoSummary> { it.isLiveNow }.thenByDescending { it.displayDate })
+
+internal data class HomeFeed(
+    val following: List<ChannelSummary>,
+    val recent: List<VideoSummary>,
+    val streams: List<VideoSummary>,
+    val discovery: List<VideoSummary>,
+)
+
+internal fun homeFeed(channels: List<ChannelSummary>, cached: List<VideoSummary>, portal: List<VideoSummary>): HomeFeed {
+    val streams = portal.directory(live = true)
+    val broadcasting = streams.filter { it.isLiveNow }.mapTo(hashSetOf()) { it.siteId }
+    val following = channels.filter { it.isFollowing }.map {
+        if (it.id in broadcasting) it.copy(isLiveNow = true) else it
+    }.sortedByDescending { it.isLiveNow }
+    val ids = following.mapTo(hashSetOf()) { it.id }
+    val recent = cached.filter { it.siteId in ids }.sortedByDescending { it.displayDate }.take(6)
+    val featured = recent.mapTo(hashSetOf()) { it.contentCode }
+    return HomeFeed(following, recent, streams, portal.directory(live = false).filterNot { it.contentCode in featured })
+}
+
 class HomeViewModel(val repo: NicoChannelRepository, monitor: NetworkMonitor) : ScreenModel() {
     val connection = monitor.connectionState
-    val videos = repo.videos()
+    val videos = repo.portalVideos()
+    val cachedVideos = repo.videos()
     val headlines = repo.headlines()
     val banners = repo.banners()
     val notifications = repo.notifications()
@@ -105,8 +129,8 @@ class SearchViewModel(repo: NicoChannelRepository, monitor: NetworkMonitor) : Sc
             SearchFilter.ALL -> data
             SearchFilter.CHANNELS -> emptyResults.copy(channels = data.channels)
             SearchFilter.ARTICLES -> emptyResults.copy(articles = data.articles)
-            SearchFilter.VIDEOS -> emptyResults.copy(videos = data.videos.filter { it.type != ContentType.LIVE })
-            SearchFilter.LIVES -> emptyResults.copy(videos = data.videos.filter { it.type == ContentType.LIVE })
+            SearchFilter.VIDEOS -> emptyResults.copy(videos = data.videos.directory(live = false))
+            SearchFilter.LIVES -> emptyResults.copy(videos = data.videos.directory(live = true))
         }
     }
 }

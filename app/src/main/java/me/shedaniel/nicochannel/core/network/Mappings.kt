@@ -61,7 +61,8 @@ internal fun JsonObject.videoSummary(defaultSite: Long, live: Boolean = false, c
     return VideoSummary(
         str("content_code") ?: code, site.num("id") ?: num("fanclub_site_id", "site_id") ?: defaultSite,
         site.str("fanclub_site_name") ?: str("fanclub_site_name"), str("title").orEmpty(),
-        str("thumbnail_url"), str("display_date", "released_at"), obj("active_video_filename").num("length") ?: 0,
+        str("thumbnail_url"), if (type == ContentType.LIVE) str("live_started_at", "live_scheduled_start_at", "display_date", "released_at")
+        else str("display_date", "released_at"), obj("active_video_filename").num("length") ?: 0,
         type, flag("is_live_now") || started && !finished,
         flag("is_scheduled") || !started && !finished && str("live_scheduled_start_at") != null,
         deliveryTargetId == 1L || deliveryTargetId == 3L, flag("start_with_free_part_flg") || rows("video_free_periods").isNotEmpty(),
@@ -87,9 +88,6 @@ internal fun JsonObject.videoDetail(siteId: Long, code: String): VideoDetail {
     )
 }
 
-internal fun JsonObject.isArticle() = str("article_code") != null || str("content_type") in listOf("article", "2")
-    || str("content_code")?.startsWith("ar") == true
-
 internal fun JsonObject.articleSummary(defaultSite: Long, fallback: ArticleSummary? = null): ArticleSummary {
     val site = obj("fanclub_site")
     return ArticleSummary(
@@ -98,7 +96,7 @@ internal fun JsonObject.articleSummary(defaultSite: Long, fallback: ArticleSumma
         site.num("id") ?: num("fanclub_site_id", "site_id") ?: defaultSite,
         site.str("fanclub_site_name") ?: fallback?.siteName,
         obj("article_theme").str("theme_relative_url") ?: str("theme_relative_url") ?: fallback?.themeRelativeUrl ?: "news",
-        str("article_title", "title").orEmpty(), str("thumbnail_url"), str("excerpt"), str("publish_at", "published_at"),
+        str("article_title", "title").orEmpty(), str("thumbnail_url"), str("excerpt"), str("publish_at", "published_at", "released_at"),
         obj("article_authorization_type").num("id") == 3L, num("count_article_comments") ?: 0,
         rows("article_article_categories").mapNotNull { it.obj("article_category").str("category_name") },
         flag("is_bookmarked"), str("is_bookmarked") != null,

@@ -19,6 +19,36 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class RoomAccountTest {
+    @Test fun upgradeKeepsChannelCacheButOnlyNewPortalPageAppearsOnHome() = runBlocking {
+        val app = RuntimeEnvironment.getApplication()
+        val old = NicoChannelDatabase.create(app)
+        try {
+            old.cache().saveVideos(listOf(VideoEntity("old", 7, "", "old")))
+            old.cache().stamp(SyncMetadataEntity("videos/null", 100))
+            old.cache().stamp(SyncMetadataEntity("notifications", 100))
+            // Recreate the v2 schema before reopening through the production migration.
+            old.openHelper.writableDatabase.apply {
+                execSQL("DROP TABLE PortalVideoEntity")
+                version = 2
+            }
+        } finally {
+            old.close()
+        }
+        val db = NicoChannelDatabase.create(app)
+        try {
+            val cache = db.cache()
+            assertEquals(listOf("old"), cache.videos(7).first())
+            assertNull(cache.fetchedAt("videos/null"))
+            assertNull(cache.fetchedAt("notifications"))
+            cache.saveVideos(listOf(VideoEntity("a", 8, "", "a"), VideoEntity("b", 9, "", "b")))
+            cache.insertPortalVideos(listOf(PortalVideoEntity("a", 1, false), PortalVideoEntity("b", 0, true)))
+            assertEquals(listOf(PortalVideoRow("b", true), PortalVideoRow("a", false)), cache.portalVideos().first())
+        } finally {
+            db.close()
+            app.deleteDatabase("nicochannel.db")
+        }
+    }
+
     @Test fun differentServerIdsReconcileOnceAndAccountResetPurgesPrivateRows() = runBlocking {
         val app = RuntimeEnvironment.getApplication()
         val db = Room.inMemoryDatabaseBuilder(app, NicoChannelDatabase::class.java).build()

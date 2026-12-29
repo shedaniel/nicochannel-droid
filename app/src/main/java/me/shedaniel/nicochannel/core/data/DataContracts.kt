@@ -10,6 +10,7 @@ interface NicoChannelRepository {
     fun channels(): Flow<List<ChannelSummary>>
     fun channel(siteId: Long): Flow<ChannelDetail?>
     fun videos(siteId: Long? = null): Flow<List<VideoSummary>>
+    fun portalVideos(): Flow<List<VideoSummary>> = videos()
     fun video(contentCode: String): Flow<VideoDetail?>
     fun articles(siteId: Long? = null): Flow<List<ArticleSummary>>
     fun article(articleCode: String): Flow<ArticleDetail?>

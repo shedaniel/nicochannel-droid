@@ -2,6 +2,8 @@ package me.shedaniel.nicochannel.core.data
 
 import android.content.Context
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -15,6 +17,8 @@ internal inline fun <reified T> String.decode(): T = Json.decodeFromString(this)
 @Entity data class ChannelDetailEntity(@PrimaryKey val id: Long, val data: String)
 @Entity(indices = [Index("siteId")])
 data class VideoEntity(@PrimaryKey val code: String, val siteId: Long, val searchable: String, val data: String)
+@Entity data class PortalVideoEntity(@PrimaryKey val code: String, val position: Int, val stream: Boolean)
+data class PortalVideoRow(val data: String, val stream: Boolean)
 @Entity data class VideoDetailEntity(@PrimaryKey val code: String, val data: String)
 @Entity(indices = [Index("siteId")])
 data class ArticleEntity(@PrimaryKey val code: String, val siteId: Long, val searchable: String, val data: String)
@@ -44,7 +48,9 @@ interface CacheDao {
     @Query("SELECT data FROM PortalHeadlineEntity ORDER BY rowid") fun headlines(): Flow<List<String>>
     @Query("SELECT data FROM ChannelEntity ORDER BY rowid") fun channels(): Flow<List<String>>
     @Query("SELECT d.data AS detail, s.data AS summary FROM ChannelDetailEntity d JOIN ChannelEntity s USING(id) WHERE d.id=:id") fun channel(id: Long): Flow<DetailRow?>
-    @Query("SELECT data FROM VideoEntity WHERE :site IS NULL OR siteId=:site ORDER BY rowid")
+    @Query("SELECT v.data, p.stream FROM PortalVideoEntity p JOIN VideoEntity v USING(code) ORDER BY p.position")
+    fun portalVideos(): Flow<List<PortalVideoRow>>
+    @Query("SELECT data FROM VideoEntity WHERE :site IS NULL OR siteId=:site")
     fun videos(site: Long?): Flow<List<String>>
     @Query("SELECT d.data AS detail, s.data AS summary FROM VideoDetailEntity d JOIN VideoEntity s USING(code) WHERE d.code=:code") fun video(code: String): Flow<DetailRow?>
     @Query("SELECT data FROM ArticleEntity WHERE :site IS NULL OR siteId=:site ORDER BY rowid")
@@ -70,6 +76,8 @@ interface CacheDao {
     @Insert suspend fun insertBanners(rows: List<PortalBannerEntity>)
     @Insert suspend fun insertHeadlines(rows: List<PortalHeadlineEntity>)
     @Upsert suspend fun saveChannels(rows: List<ChannelEntity>)
+    @Query("DELETE FROM PortalVideoEntity") suspend fun clearPortalVideos()
+    @Insert suspend fun insertPortalVideos(rows: List<PortalVideoEntity>)
     @Upsert suspend fun saveVideos(rows: List<VideoEntity>)
     @Upsert suspend fun saveArticles(rows: List<ArticleEntity>)
     @Upsert suspend fun saveChannel(row: ChannelDetailEntity)
@@ -104,11 +112,11 @@ interface CacheDao {
 @Database(
     entities = [
         OfflineDownloadEntity::class, PortalBannerEntity::class, PortalHeadlineEntity::class, ChannelEntity::class,
-        ChannelDetailEntity::class, VideoEntity::class, VideoDetailEntity::class,
+        ChannelDetailEntity::class, VideoEntity::class, PortalVideoEntity::class, VideoDetailEntity::class,
         ArticleEntity::class, ArticleDetailEntity::class, ArticleCommentEntity::class,
         DanmakuCommentEntity::class, NotificationEntity::class, UserProfileEntity::class,
         SyncMetadataEntity::class, PendingMutationEntity::class, MutationReceipt::class, LocalState::class,
-    ], version = 2, exportSchema = false,
+    ], version = 3, exportSchema = false,
 )
 abstract class NicoChannelDatabase : RoomDatabase() {
     abstract fun downloads(): OfflineDownloadDao
@@ -116,8 +124,16 @@ abstract class NicoChannelDatabase : RoomDatabase() {
     abstract fun mutations(): MutationDao
 
     companion object {
+        private val portalMigration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""CREATE TABLE PortalVideoEntity (
+                    code TEXT NOT NULL PRIMARY KEY, position INTEGER NOT NULL, stream INTEGER NOT NULL)""")
+                db.execSQL("DELETE FROM SyncMetadataEntity WHERE cacheKey IN ('videos/null', 'articles/null', 'notifications')")
+            }
+        }
+
         fun create(context: Context) = Room.databaseBuilder(
             context.applicationContext, NicoChannelDatabase::class.java, "nicochannel.db"
-        ).addMigrations(offlineMigration).build()
+        ).addMigrations(offlineMigration, portalMigration).build()
     }
 }

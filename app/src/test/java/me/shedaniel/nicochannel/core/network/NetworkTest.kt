@@ -147,16 +147,15 @@ class NetworkTest {
         assertEquals("Plan", detail.menus.single().title)
     }
 
-    @Test fun numericFeedFallbackAndDomand() = runBlocking {
-        server.enqueue(MockResponse().setResponseCode(400))
+    @Test fun sortedPortalFeedsAndDomand() = runBlocking {
         reply(""""nfc_contents_list":{"list":[{"content_code":"sm1","fanclub_site":{"id":748},"active_video_filename":{"length":2425}}]}""")
         reply(""""nfc_contents_list":{"list":[]}""")
         reply(""""video_page":{"content_code":"sm1","video_vendor_id":2,"video_media_type":{"status":"movie"},"video_delivery_target":{"id":3},"start_with_free_part_flg":true,"video":{"video_output_resolution":{"display_name":"1080p"}}}""")
         reply(""""content_url":"https://cdn.example/test.m3u8?Expires=123&Signature=abc%2Fdef" """)
         assertEquals(2425L, api.videos(null, 1).single().durationSeconds)
-        assertTrue(next().path!!.endsWith("content_type=video"))
-        assertTrue(next().path!!.endsWith("content_type=0"))
-        assertTrue(next().path!!.endsWith("content_type=1"))
+        val path = "/fc/fanclub_groups/1/all_contents?per_page=24&page=1"
+        assertEquals("$path&content_type=0&filter=0A&sort_type=-released_at", next().path)
+        assertEquals("$path&content_type=1&filter=1A&sort_type=-live_started_at", next().path)
         val detail = api.video("sm1")
         assertEquals("748", next().getHeader("fc_site_id"))
         assertTrue(detail.summary.isMemberOnly)
@@ -200,7 +199,9 @@ class NetworkTest {
         server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val body = when {
-                    request.path!!.contains("all_contents") -> """"nfc_contents_list":{"list":[{"content_code":"ar1","content_type":2,"article_theme":{"theme_relative_url":"blog"},"fanclub_site":{"id":8}},{"content_code":"sm1","content_type":0}]}"""
+                    request.requestUrl!!.queryParameter("content_type") == "2" -> """"nfc_contents_list":{"list":[{"content_code":"ar1","content_type":2,"article_theme":{"theme_relative_url":"blog"},"fanclub_site":{"id":8}}]}"""
+                    request.requestUrl!!.queryParameter("content_type") == "0" -> """"nfc_contents_list":{"list":[{"content_code":"sm1","content_type":0}]}"""
+                    request.path!!.contains("all_contents") -> """"nfc_contents_list":{"list":[]}"""
                     request.path!!.contains("all_fanclub_sites") -> """"nfc_fanclub_sites":{"list":[{"id":8}]}"""
                     else -> """"article":{"id":12}"""
                 }
@@ -211,7 +212,7 @@ class NetworkTest {
         assertEquals(8L, result.channels.single().id)
         assertEquals("sm1", result.videos.single().contentCode)
         assertEquals(12L, api.article(result.articles.single().articleCode).summary.id)
-        repeat(2) { assertEquals("新 & +", next().requestUrl!!.queryParameter("keyword")) }
+        repeat(4) { assertEquals("新 & +", next().requestUrl!!.queryParameter("keyword")) }
         assertEquals("/fc/fanclub_sites/8/article_themes/blog/articles/ar1", next().path)
     }
 
@@ -352,7 +353,6 @@ class NetworkTest {
         assertEquals(5, server.requestCount)
         assertEquals("refresh", store.read()?.refreshToken)
         auth.signOut()
-        assertTrue(signed.notifications(1).isEmpty())
         assertEquals(5, server.requestCount)
     }
 
@@ -384,8 +384,24 @@ class NetworkTest {
         assertEquals(3L, snapshot.totalRequests)
     }
 
+    @Test fun signedOutNewsAndArticles() = runBlocking {
+        reply(""""platform_news":{"total":41,"list":[{"id":570,"public_start_at":"2026-12-10 05:05:00","title":"News","platform_news_category":{"category_name":"運営からのお知らせ"},"fanclub_site":null}]}""")
+        val notice = api.notifications(2).single()
+        val request = next()
+        assertEquals("/fc/platform_news?page=2&per_page=20", request.path)
+        assertEquals("1", request.getHeader("fc_site_id"))
+        assertNull(request.getHeader("Authorization"))
+        assertEquals("570", notice.id)
+        assertEquals("News", notice.title)
+        assertEquals("運営からのお知らせ", notice.body)
+        assertEquals("2026-12-10 05:05:00", notice.createdAt)
+        assertEquals("https://nicochannel.jp/portal/notification_detail?id=570", notice.url)
+        reply(""""nfc_contents_list":{"list":[]}""")
+        api.articles(null, 2)
+        assertEquals("/fc/fanclub_groups/1/all_contents?per_page=24&page=2&content_type=2&filter=2A&sort_type=-released_at", next().path)
+    }
+
     @Test fun idleIsFree() = runBlocking {
-        assertTrue(api.notifications(1).isEmpty())
         api.liveDanmaku.comments("ignored")
         delay(150)
         assertEquals(0, server.requestCount)
@@ -396,10 +412,14 @@ class NetworkTest {
         val auth = DefaultAuthSessionManager(InMemoryAuthTokenStore(AuthTokens("signed", null, null)), oauth)
         val signed = DefaultNicoChannelApiClient(client, auth, root)
         reply(""""fanclub_member_detail":{"fanclub_member":{"id":7,"nickname":"User"}}""")
+        reply(""""platform_news":{"list":[{"id":"notice","title":"Public"}]}""")
         reply(""""alert_badges":[{"id":"notice","title":"News","is_read":true}]""")
         assertEquals("User", signed.profile().displayName)
-        assertTrue(signed.notifications(1).single().isRead)
+        val notices = signed.notifications(1)
+        assertEquals(listOf("Public", "News"), notices.map { it.title })
+        assertTrue(notices.last().isRead)
         assertEquals("/fanclub_groups/1/fanclub_member_detail", next().path)
+        assertEquals("/platform_news?page=1&per_page=20", next().path)
         assertEquals("/v2/fanclub_groups/1/fanclub_members/7/alert_badges", next().path)
         suspend fun submit(type: MutationType, target: String, payload: String, status: Int = 204): RecordedRequest {
             server.enqueue(MockResponse().setResponseCode(status))

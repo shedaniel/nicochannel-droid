@@ -12,6 +12,7 @@ import me.shedaniel.nicochannel.core.model.*
 import me.shedaniel.nicochannel.core.model.MutationType.*
 import me.shedaniel.nicochannel.core.network.*
 import me.shedaniel.nicochannel.feature.player.*
+import me.shedaniel.nicochannel.feature.ui.homeFeed
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.*
@@ -125,6 +126,7 @@ class LocalFirstTest {
     private val comments = mutableListOf<ArticleCommentEntity>()
     private val danmaku = mutableListOf<DanmakuCommentEntity>()
     private val cleared = mutableSetOf<String>()
+    private val videoRows = MutableStateFlow(listOf(video.json()))
     private val channelRows = MutableStateFlow(listOf(channel.json()))
     private val cache = stub<CacheDao> { name, args ->
         when (name) {
@@ -138,7 +140,7 @@ class LocalFirstTest {
             "saveChannels" -> (args[0] as List<*>).filterIsInstance<ChannelEntity>().forEach { row ->
                 channelRows.value = listOf(row.data)
             }
-            "videos" -> flowOf(listOf(video.json()))
+            "videos" -> videoRows
             "findChannels" -> listOf(channel.json())
             "findVideos" -> listOf(video.json())
             "findArticles" -> emptyList<String>()
@@ -151,7 +153,7 @@ class LocalFirstTest {
             }
             "comments" -> flowOf(comments.map { it.copy(isPending = it.isPending && it.id !in dao.confirmed) })
             "danmaku" -> flowOf(danmaku.map { it.copy(isPending = it.isPending && it.id !in dao.confirmed) })
-            "saveChannel", "saveVideos", "saveArticles", "clearBanners", "clearHeadlines",
+            "clearPortalVideos", "insertPortalVideos", "saveChannel", "saveVideos", "saveArticles", "clearBanners", "clearHeadlines",
             "insertBanners", "insertHeadlines", "insertNotifications", "saveVideo", "saveArticle" -> Unit
             "clearPendingComments" -> comments.removeAll { it.isPending }
             "clearPendingDanmaku" -> danmaku.removeAll { it.isPending }
@@ -447,6 +449,59 @@ class LocalFirstTest {
         assertEquals(SyncStatus.IDLE, engine.status.value)
         advanceTimeBy(86_400_000)
         assertEquals(2, calls.size)
+    }
+
+    @Test fun oldCachedLiveFlagsCannotOutrankNewerStreams() = runTest {
+        val legacy = video.copy(type = ContentType.LIVE, isLiveNow = true, displayDate = "2022-01-01")
+        val active = legacy.copy(contentCode = "now", displayDate = "2026-12-01", liveObservedAtEpochMs = now)
+        val scheduled = legacy.copy(contentCode = "next", displayDate = "2026-12-02", isLiveNow = false, isScheduled = true)
+        videoRows.value = listOf(legacy.json(), active.json(), scheduled.json())
+        val cached = repo.videos().first()
+        assertEquals(listOf("next", "now", "v"), cached.map { it.contentCode })
+        assertEquals(listOf("now", "next", "v"), homeFeed(emptyList(), emptyList(), cached).streams.map { it.contentCode })
+        now += 300_000
+        assertFalse(repo.videos().first().any { it.isLiveNow })
+    }
+
+    @Test fun followedRefreshIsBoundedAndRetriesOnlyMissingChannels() = runTest {
+        val follows = (1L..8L).map { channel.copy(id = it, isFollowing = true).json() }
+        channelRows.value = follows
+        stamps["channels"] = now
+        val fetched = mutableListOf<Long>()
+        var active = 0
+        var peak = 0
+        val client = object : NicoChannelApiClient by api {
+            override suspend fun videos(siteId: Long?, page: Int): List<VideoSummary> {
+                if (siteId == null) return emptyList()
+                fetched += siteId
+                peak = maxOf(peak, ++active)
+                delay(20)
+                active--
+                if (siteId == 1L) throw IOException()
+                return emptyList()
+            }
+        }
+        val repository = LocalFirstNicoChannelRepository(cache, transaction, client, queue, monitor, settings, CachePolicy()) { now }
+        online()
+        repository.refreshPortal()
+        assertEquals((1L..6L).toList(), fetched.sorted())
+        assertEquals(3, peak)
+        fetched.clear()
+        repository.refreshPortal()
+        assertEquals(listOf(1L), fetched)
+    }
+
+    @Test fun homeSeparatesFollowsFromPortalAndPrioritizesLive() {
+        val follows = (1..7).map { video.copy(contentCode = "v$it", displayDate = "2026-12-0$it") }
+        val other = video.copy(siteId = 8, contentCode = "other", displayDate = "2026-12-08")
+        val older = other.copy(contentCode = "old", displayDate = "2022-01-01")
+        val live = other.copy(contentCode = "now", type = ContentType.LIVE, isLiveNow = true)
+        val scheduled = live.copy(contentCode = "next", isLiveNow = false, isScheduled = true, displayDate = "2026-12-09")
+        val feed = homeFeed(listOf(channel.copy(isFollowing = true)), follows + other,
+            listOf(older, follows.last(), scheduled, other, live))
+        assertEquals((7 downTo 2).map { "v$it" }, feed.recent.map { it.contentCode })
+        assertEquals(listOf(other, older), feed.discovery)
+        assertEquals(listOf(live, scheduled), feed.streams)
     }
 
     @Test fun ttlForceAndMeteredPrefetch() = runTest {

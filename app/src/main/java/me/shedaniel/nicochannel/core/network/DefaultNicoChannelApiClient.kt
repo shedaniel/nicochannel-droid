@@ -38,7 +38,6 @@ class DefaultNicoChannelApiClient(
     private val templates = recent<String>()
     private val messaging = Messaging(client, messagingBaseUrl, webSocketUrl, ::commentAccess)
     val liveDanmaku = LiveDanmakuClient(messaging)
-    @Volatile private var numericTypes = base.toHttpUrl().host == "api.nicochannel.jp"
     @Volatile private var member: Pair<String, String>? = null
 
     internal var routes: ContentRoutes? = null
@@ -114,27 +113,12 @@ class DefaultNicoChannelApiClient(
     override suspend fun channel(siteId: Long) =
         api("fanclub_sites/$siteId/page_base_info", CHANNEL, siteId).obj("fanclub_site").channelDetail(siteId)
 
-    // Some deployments require the integer enum even for the group feed and search.
-    private suspend fun contents(page: Int, type: String?, keyword: String? = null): List<JsonObject> {
+    private suspend fun contents(page: Int, type: Int, keyword: String? = null): List<JsonObject> {
         val params = keyword?.let { "keyword=$it&page=$page&per_page=20" } ?: "per_page=24&page=$page"
-        suspend fun fetch(filter: String?): List<JsonObject> {
-            val suffix = filter?.let { "&content_type=$it" }.orEmpty()
-            return api("$GROUP/all_contents?$params$suffix", if (keyword == null) PORTAL else SEARCH)
-                .rows("nfc_contents_list", "nfc_contents", "contents", "all_contents")
-        }
-        if (!numericTypes) {
-            try { return fetch(type) } catch (e: ApiException) {
-                if (e.status != 400) throw e
-            }
-        }
-        val rows = when (type) {
-            "video" -> fetch("0")
-            "live" -> fetch("1")
-            "article" -> fetch("2")
-            else -> fetch("0") + fetch("1") + fetch("2")
-        }
-        numericTypes = true
-        return rows
+        val sort = if (type == 1) "-live_started_at" else "-released_at"
+        val path = "$GROUP/all_contents?$params&content_type=$type&filter=${type}A&sort_type=$sort"
+        return api(path, if (keyword == null) PORTAL else SEARCH)
+            .rows("nfc_contents_list", "nfc_contents", "contents", "all_contents")
     }
 
     private fun rememberVideo(row: JsonObject, siteId: Long? = null, live: Boolean = false): VideoSummary {
@@ -144,18 +128,20 @@ class DefaultNicoChannelApiClient(
     }
 
     suspend fun liveVideos(siteId: Long?, page: Int): List<VideoSummary> {
-        val rows = if (siteId == null) contents(page, "live") else
+        val rows = if (siteId == null) contents(page, 1) else
             api("fanclub_sites/$siteId/live_pages?page=$page&per_page=24&live_type=1", CHANNEL, siteId)
                 .rows("video_pages", "live_pages")
         return rows.map { rememberVideo(it, siteId, true) }
     }
 
     override suspend fun videos(siteId: Long?, page: Int): List<VideoSummary> {
-        val rows = if (siteId == null) contents(page, "video") else
+        val rows = if (siteId == null) contents(page, 0) else
             api("v2/fanclub_sites/$siteId/video_pages?page=$page&per_page=24&sort=-display_date&vod_type=0", CHANNEL, siteId)
                 .rows("video_pages")
         val list = rows.map { rememberVideo(it, siteId) }
-        return (list + liveVideos(siteId, page)).distinctBy { it.contentCode }
+        val streams = liveVideos(siteId, page)
+        val streamCodes = streams.mapTo(hashSetOf()) { it.contentCode }
+        return (list.filterNot { it.contentCode in streamCodes } + streams).distinctBy { it.contentCode }
     }
 
     override suspend fun video(contentCode: String): VideoDetail {
@@ -239,7 +225,7 @@ class DefaultNicoChannelApiClient(
     }
 
     override suspend fun articles(siteId: Long?, page: Int): List<ArticleSummary> {
-        val rows = if (siteId == null) contents(page, "article") else {
+        val rows = if (siteId == null) contents(page, 2) else {
             val data = api("fanclub_sites/$siteId/article_themes/news/articles?page=$page&per_page=24", ARTICLES, siteId)
             (data["article_theme"] as? JsonObject ?: data).rows("articles")
         }
@@ -305,9 +291,11 @@ class DefaultNicoChannelApiClient(
             api("$GROUP/all_fanclub_sites?keyword=$keyword&page=$page&per_page=20", SEARCH)
                 .rows("nfc_fanclub_sites").map { it.channelSummary() }
         }
-        val (news, videos) = contents(page, null, keyword).partition { it.isArticle() }
-        SearchResults(channels.await(), videos.map { rememberVideo(it) }.distinctBy { it.contentCode },
-            news.map { rememberArticle(it) })
+        val news = async { contents(page, 2, keyword) }
+        val streams = async { contents(page, 1, keyword).map { rememberVideo(it, live = true) } }
+        val videos = contents(page, 0, keyword).map { rememberVideo(it) }
+        SearchResults(channels.await(), (streams.await() + videos).distinctBy { it.contentCode },
+            news.await().map { rememberArticle(it) })
     }
 
     override suspend fun profile(): UserProfile {
@@ -326,12 +314,26 @@ class DefaultNicoChannelApiClient(
     }
 
     override suspend fun notifications(page: Int): List<NotificationItem> {
-        if (auth?.accessToken() == null || page > 1) return emptyList()
-        return api("v2/$GROUP/fanclub_members/${memberId()}/alert_badges", PORTAL)
-            .rows("alert_badges", "notifications").map {
-                NotificationItem(it.str("id").orEmpty(), it.str("title").orEmpty(), it.str("body", "message").orEmpty(),
-                    it.str("url"), it.str("created_at").orEmpty(), it.flag("is_read"))
-            }
+        val news = api("platform_news?page=$page&per_page=20", PORTAL, 1L).rows("platform_news").mapNotNull {
+            val id = it.str("id") ?: return@mapNotNull null
+            NotificationItem(id, it.str("title").orEmpty(), it.obj("platform_news_category").str("category_name").orEmpty(),
+                "$ORIGIN/portal/notification_detail?id=$id", it.str("public_start_at").orEmpty(), isRead = true)
+        }.distinctBy { it.id }
+        if (page != 1 || auth?.isSignedIn?.value != true) return news
+        val alerts = try {
+            api("v2/$GROUP/fanclub_members/${memberId()}/alert_badges", PORTAL)
+                .rows("alert_badges", "notifications").mapNotNull {
+                    val id = it.str("id") ?: return@mapNotNull null
+                    NotificationItem("alert/$id", it.str("title").orEmpty(), it.str("body", "message").orEmpty(),
+                        it.str("url"), it.str("created_at").orEmpty(), it.flag("is_read"))
+                }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // A member endpoint failure must not hide public notices.
+            emptyList()
+        }
+        return (news + alerts).distinctBy { it.id }.sortedByDescending { it.createdAt }
     }
 
     override suspend fun submit(mutation: PendingMutation) {

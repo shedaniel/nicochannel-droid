@@ -93,10 +93,11 @@ class DownloadsTest {
     }
 
     @Test fun migrationKeepsVersionOneContent() = runBlocking {
-        // Recreate the v1 schema, which differs only by the new downloads table.
+        // Recreate the v1 schema, before downloads and portal page membership.
         val before = NicoChannelDatabase.create(app)
         before.cache().saveVideos(listOf(VideoEntity("v", 7, video.title, video.json())))
         before.openHelper.writableDatabase.apply {
+            execSQL("DROP TABLE PortalVideoEntity")
             execSQL("DROP TABLE OfflineDownloadEntity")
             version = 1
         }

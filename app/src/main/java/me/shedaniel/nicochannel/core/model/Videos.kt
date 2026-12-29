@@ -27,6 +27,7 @@ data class VideoSummary(
     val isLiked: Boolean,
     val tags: List<String>,
     val likeStateKnown: Boolean = true,
+    val liveObservedAtEpochMs: Long? = null,
 )
 
 fun VideoSummary.formattedDate(): String? {

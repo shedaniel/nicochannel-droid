@@ -50,14 +50,13 @@ private fun videoGridColumns(maxWidth: Dp, screenWidthDp: Int, fontScale: Float)
 @Composable
 internal fun HomeScreen(home: HomeViewModel, model: ChannelsViewModel, play: (String) -> Unit, open: (Long) -> Unit) {
     val channels by model.all.observeData(emptyList())
-    val following = remember(channels) { channels.filter { it.isFollowing }.sortedByDescending { it.isLiveNow } }
     val names = remember(channels) { channels.associate { it.id to it.name } }
     val videos by home.videos.observeData(emptyList())
     val banners by home.banners.observeData(emptyList())
     val headlines by home.headlines.observeData(emptyList())
     val refreshing by home.refreshing.observe()
-    val live = videos.filter { it.isLiveNow }
-    val latest = videos.filterNot { it.isLiveNow }
+    val cached by home.cachedVideos.observeData(emptyList())
+    val (following, recent, live, latest) = remember(channels, cached, videos) { homeFeed(channels, cached, videos) }
     PullToRefreshBox(refreshing, { home.refresh() }, Modifier.fillMaxSize()) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val columns = videoGridColumns(maxWidth, LocalConfiguration.current.screenWidthDp, LocalDensity.current.fontScale)
@@ -86,18 +85,37 @@ internal fun HomeScreen(home: HomeViewModel, model: ChannelsViewModel, play: (St
                         }
                         if (following.isNotEmpty()) {
                             Heading(R.string.followed_channels)
+                            val liveLabel = stringResource(R.string.live_now)
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 items(following, key = { it.id }) { channel ->
                                     Column(Modifier.width(104.dp).clip(MaterialTheme.shapes.medium)
                                         .clickable { open(channel.id) }.padding(6.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        ChannelAvatar(channel, 60.dp)
+                                        Box {
+                                            ChannelAvatar(channel, 60.dp)
+                                            if (channel.isLiveNow) Badge(Modifier.align(Alignment.BottomEnd)
+                                                .size(14.dp).border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                                                .semantics { contentDescription = liveLabel })
+                                        }
                                         Text(channel.name, style = MaterialTheme.typography.labelMedium,
                                             maxLines = if (LocalDensity.current.fontScale > 1.3f) Int.MAX_VALUE else 2,
                                             overflow = TextOverflow.Ellipsis)
-                                        if (channel.isLiveNow) BadgePill(true)
                                     }
+                                }
+                            }
+                        }
+                        if (recent.isNotEmpty()) Heading(R.string.from_follows)
+                    }
+                }
+                items(recent, key = { "follow/${it.contentCode}" }) { VideoCard(it, model, play, names[it.siteId]) }
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Column {
+                        if (live.isNotEmpty()) {
+                            Heading(R.string.live_upcoming)
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                items(live, key = { it.contentCode }) {
+                                    Box(Modifier.width(cardWidth)) { VideoCard(it, model, play, names[it.siteId]) }
                                 }
                             }
                         }
@@ -112,16 +130,8 @@ internal fun HomeScreen(home: HomeViewModel, model: ChannelsViewModel, play: (St
                                 }
                             }
                         }
-                        if (live.isNotEmpty()) {
-                            Heading(R.string.live_now)
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                items(live, key = { it.contentCode }) {
-                                    Box(Modifier.width(cardWidth)) { VideoCard(it, model, play, names[it.siteId]) }
-                                }
-                            }
-                        }
                         if (latest.isNotEmpty()) Heading(R.string.latest)
-                        if (!refreshing && videos.isEmpty() && headlines.isEmpty() && banners.isEmpty())
+                        if (!refreshing && recent.isEmpty() && videos.isEmpty() && headlines.isEmpty() && banners.isEmpty())
                             EmptyState(retry = { home.refresh() })
                     }
                 }
@@ -137,8 +147,7 @@ internal fun VideoDirectory(home: HomeViewModel, model: ChannelsViewModel, live:
     val channels by model.all.observeData(emptyList())
     val names = remember(channels) { channels.associate { it.id to it.name } }
     val refreshing by home.refreshing.observe()
-    val results = videos.filter { (it.type == ContentType.LIVE || it.isLiveNow) == live }
-        .sortedByDescending { it.isLiveNow }
+    val results = videos.directory(live)
     PullToRefreshBox(refreshing, { home.refresh() }, Modifier.fillMaxSize()) {
         LazyVerticalGrid(GridCells.Adaptive(280.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -245,7 +254,7 @@ internal fun ChannelScreen(id: Long, model: ChannelsViewModel, read: (String) ->
                     items(articles, key = { it.articleCode }) { ArticleRow(it, read) }
                     if (articles.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { EmptyState(retry = retry) }
                 } else {
-                    val filtered = videos.filter { (it.type == ContentType.LIVE) == (tab == 1) }
+                    val filtered = videos.directory(live = tab == 1)
                     items(filtered, key = { it.contentCode }) { VideoCard(it, model, play, channel?.name) }
                     if (filtered.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { EmptyState(retry = retry) }
                 }
@@ -353,13 +362,17 @@ internal fun NotificationsScreen(items: List<NotificationItem>, retry: () -> Uni
     LazyColumn(Modifier.fillMaxSize().wrapContentWidth().widthIn(max = 840.dp).fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
         if (items.isEmpty()) item { EmptyState(R.string.no_notifications, retry) }
         items(items, key = { it.id }) { alert ->
-            val click = alert.url?.let { link(it) }
+            val browser = LocalUriHandler.current
+            val click = alert.url?.takeIf { it.toUri().scheme == "https" }?.let { url ->
+                { runCatching { browser.openUri(url) }; Unit }
+            }
             Column(Modifier.fillMaxWidth().then(if (click == null) Modifier else Modifier.clickable(onClick = click))
                 .padding(vertical = 14.dp)) {
                 if (!alert.isRead) Icon(ImageVector.vectorResource(R.drawable.ic_circle), stringResource(R.string.unread),
                     Modifier.size(10.dp), tint = MaterialTheme.colorScheme.primary)
                 Text(alert.title, style = MaterialTheme.typography.titleMedium)
-                Text(alert.body)
+                if (alert.body.isNotBlank()) Text(alert.body, style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary)
                 Text(alert.createdAt, style = MaterialTheme.typography.labelMedium)
             }
             HorizontalDivider()
