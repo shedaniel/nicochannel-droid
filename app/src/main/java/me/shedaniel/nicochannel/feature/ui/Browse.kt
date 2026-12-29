@@ -24,6 +24,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle as observe
@@ -40,6 +41,12 @@ private fun link(url: String): () -> Unit {
     }
 }
 
+private fun videoGridColumns(maxWidth: Dp, screenWidthDp: Int, fontScale: Float): Int = when {
+    maxWidth >= 1040.dp -> if (fontScale > 1.3f) 2 else 3
+    maxWidth >= 520.dp && screenWidthDp >= 600 && fontScale <= 1.3f -> 2
+    else -> 1
+}
+
 @Composable
 internal fun HomeScreen(home: HomeViewModel, model: ChannelsViewModel, play: (String) -> Unit, open: (Long) -> Unit) {
     val channels by model.all.observeData(emptyList())
@@ -53,11 +60,7 @@ internal fun HomeScreen(home: HomeViewModel, model: ChannelsViewModel, play: (St
     val latest = videos.filterNot { it.isLiveNow }
     PullToRefreshBox(refreshing, { home.refresh() }, Modifier.fillMaxSize()) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            val columns = when {
-                maxWidth >= 1040.dp -> 3
-                maxWidth >= 520.dp && LocalConfiguration.current.screenWidthDp >= 600 -> 2
-                else -> 1
-            }
+            val columns = videoGridColumns(maxWidth, LocalConfiguration.current.screenWidthDp, LocalDensity.current.fontScale)
             val cardWidth = minOf(340.dp, maxWidth * .78f)
             LazyVerticalGrid(GridCells.Fixed(columns), Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(if (columns > 1) 20.dp else 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -225,7 +228,7 @@ internal fun ChannelScreen(id: Long, model: ChannelsViewModel, read: (String) ->
     val scheme = MaterialTheme.colorScheme.withChannelAccent(detail?.customAccentHex ?: channel?.accentColorHex)
     MaterialTheme(colorScheme = scheme) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            val columns = if (maxWidth >= 536.dp && LocalDensity.current.fontScale <= 1.3f) 2 else 1
+            val columns = videoGridColumns(maxWidth, LocalConfiguration.current.screenWidthDp, LocalDensity.current.fontScale)
             LazyVerticalGrid(GridCells.Fixed(columns), Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 if (channel != null) item(span = { GridItemSpan(maxLineSpan) }) {
