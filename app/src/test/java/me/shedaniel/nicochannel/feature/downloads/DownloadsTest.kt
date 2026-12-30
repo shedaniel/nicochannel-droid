@@ -3,6 +3,8 @@
 package me.shedaniel.nicochannel.feature.downloads
 
 import android.net.Uri
+import androidx.media3.common.StreamKey
+import androidx.media3.exoplayer.hls.playlist.*
 import androidx.media3.common.MediaMetadata
 import coil3.SingletonImageLoader
 import java.io.File
@@ -13,6 +15,8 @@ import androidx.media3.datasource.*
 import androidx.media3.datasource.cache.*
 import androidx.media3.exoplayer.offline.DefaultDownloaderFactory
 import androidx.media3.exoplayer.offline.DownloadRequest
+import androidx.media3.exoplayer.offline.Download
+import androidx.media3.exoplayer.offline.DownloadManager
 import androidx.media3.exoplayer.scheduler.Requirements
 import androidx.room.Room
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -225,7 +229,10 @@ class DownloadsTest {
         val api = object : NicoChannelApiClient by DefaultNicoChannelApiClient() {
             override suspend fun video(contentCode: String) = VideoDetail(video, "説明", allowComments = true,
                 videoVendorId = 2, commentServerSendFlag = true, audioOnly = false)
-            override suspend fun playbackStream(contentCode: String) = PlaybackStream("v", "local", emptyMap(), null)
+            override suspend fun playbackStream(contentCode: String, beforeSession: suspend () -> Unit): PlaybackStream {
+                beforeSession()
+                return PlaybackStream("v", "local", emptyMap(), null)
+            }
             override suspend fun videoComments(contentCode: String, fromMs: Long, toMs: Long): List<DanmakuComment> {
                 pages += fromMs..toMs
                 return listOf(DanmakuComment("$toMs", toMs, "コメント", 0, position = DanmakuPosition.TOP,
@@ -256,6 +263,139 @@ class DownloadsTest {
                 assertTrue(result.exceptionOrNull().toString(), result.exceptionOrNull() is MemberLockedException)
                 assertEquals(1, server.requestCount)
             }
+        }
+    }
+
+    @Test fun rateLimitedPageStillIssuesFreshSessionAfterAllSixteenPages() = runBlocking {
+        val code = "smC7zMAmJMGD3htAuvqrnLja"
+        var pages = 0
+        var saved = 0
+        val api = object : NicoChannelApiClient by DefaultNicoChannelApiClient() {
+            override suspend fun video(contentCode: String) = VideoDetail(
+                video.copy(contentCode = code, siteId = 763, durationSeconds = 77 * 60L), "説明",
+                allowComments = true, videoVendorId = 1, commentServerSendFlag = true, audioOnly = false)
+            override suspend fun videoComments(contentCode: String, fromMs: Long, toMs: Long): List<DanmakuComment> {
+                if (++pages == 5) throw ApiException(429)
+                return emptyList()
+            }
+            override suspend fun playbackStream(contentCode: String, beforeSession: suspend () -> Unit): PlaybackStream {
+                beforeSession()
+                assertEquals(16, pages)
+                return PlaybackStream(code, "fresh", emptyMap(), null)
+            }
+        }
+        withDatabase { db ->
+            val stream = captureSnapshot(row.copy(contentCode = code, siteId = 763), repo(db, api), api) { saved++ }
+            assertEquals("fresh", stream.hlsUrl)
+            assertEquals(15, saved)
+        }
+    }
+
+    @Test fun downloadErrorsIncludeSpecificCauseAndBoundedFallback() {
+        fun message(error: Throwable) = describeDownloadError(app, error)
+        assertEquals("会員限定コンテンツのためダウンロードできません", message(MemberLockedException(video)))
+        assertEquals("アクセスが拒否されました (HTTP 403)", message(ApiException(403)))
+        assertEquals("動画が見つかりません (HTTP 404)", message(ApiException(404)))
+        assertEquals("接続がタイムアウトしました", message(IOException(java.net.SocketTimeoutException())))
+        for (error in listOf(java.net.UnknownHostException(), java.net.ConnectException()))
+            assertEquals("ネットワークに接続できませんでした", message(error))
+        assertEquals("ストレージの空き容量が不足しています", message(IOException("ENOSPC")))
+        assertEquals("この動画は音声のみのダウンロードに対応していません", message(AudioOnlyUnsupportedException()))
+        assertTrue(describeDownloadError(app, null, 1).contains("Media3 エラー 1"))
+        val fallback = message(IOException("bad https://example.org/?session_id=private " + "a".repeat(300)))
+        assertFalse(fallback.contains("private"))
+        assertTrue(fallback.contains("IOException: bad") && fallback.endsWith("…)"))
+    }
+
+    @Test fun mediaHttpFailureKeepsFinalResponseCode() {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(403))
+            val manager = MediaDownloads(app, DefaultNetworkTelemetry()).manager
+            try {
+                manager.requirements = Requirements(0)
+                manager.minRetryCount = 0
+                var message: String? = null
+                manager.addListener(object : DownloadManager.Listener {
+                    override fun onDownloadChanged(manager: DownloadManager, download: Download, finalException: Exception?) {
+                        if (download.state == Download.STATE_FAILED)
+                            message = describeDownloadError(app, finalException, download.failureReason)
+                    }
+                })
+                val request = DownloadRequest.Builder("v", Uri.parse(server.url("/vod.m3u8").toString()))
+                    .setMimeType(MimeTypes.APPLICATION_M3U8).setData("{}".encodeToByteArray()).build()
+                manager.resumeDownloads()
+                manager.addDownload(request)
+                val main = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                val deadline = System.nanoTime() + 5_000_000_000L
+                while (message == null && System.nanoTime() < deadline) {
+                    main.idle()
+                    Thread.sleep(5)
+                }
+                assertEquals("アクセスが拒否されました (HTTP 403)", message)
+            } finally {
+                manager.release()
+            }
+        }
+    }
+
+    @Test fun rotatingMasterUsesDownloadedViewForOfflinePlaylistKeyAndSegment() = runBlocking {
+        val cache = SimpleCache(app.cacheDir.resolve("rotating"), NoOpCacheEvictor(), StandaloneDatabaseProvider(app))
+        try {
+            MockWebServer().use { server ->
+                fun master(view: String) = """#EXTM3U
+                    |#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1280x720,CODECS="avc1.4d401f,mp4a.40.2"
+                    |video.m3u8?media_view_id=$view
+                    |#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2"
+                    |hd.m3u8?media_view_id=$view
+                """.trimMargin()
+                val playlist = """#EXTM3U
+                    |#EXT-X-TARGETDURATION:4
+                    |#EXT-X-KEY:METHOD=AES-128,URI="key?media_view_id=B",IV=0x00000000000000000000000000000000
+                    |#EXTINF:4,
+                    |clip.ts?media_view_id=B
+                    |#EXT-X-ENDLIST
+                """.trimMargin()
+                val key = ByteArray(16) { it.toByte() }
+                fun cipher(mode: Int, bytes: ByteArray) = javax.crypto.Cipher.getInstance("AES/CBC/PKCS5Padding").apply {
+                    init(mode, javax.crypto.spec.SecretKeySpec(bytes, "AES"), javax.crypto.spec.IvParameterSpec(ByteArray(16)))
+                }
+                val segment = "fixture".toByteArray()
+                val encrypted = cipher(javax.crypto.Cipher.ENCRYPT_MODE, key).doFinal(segment)
+                server.enqueue(MockResponse().setBody(master("A")))
+                server.enqueue(MockResponse().setBody(master("B")))
+                server.enqueue(MockResponse().setBody(playlist))
+                server.enqueue(MockResponse().setBody(okio.Buffer().write(key)))
+                server.enqueue(MockResponse().setBody(okio.Buffer().write(encrypted)))
+                val uri = Uri.parse(server.url("/index.m3u8?session_id=test").toString())
+                val http = downloadHttp(emptyMap(), DefaultNetworkTelemetry())
+                val first = DataSourceInputStream(http.createDataSource(), DataSpec(uri)).use {
+                    HlsPlaylistParser().parse(uri, it) as HlsMultivariantPlaylist
+                }
+                val index = first.variants.indexOfFirst { it.format.height == 720 }
+                assertTrue(first.variants[index].url.toString().endsWith("=A"))
+                val request = DownloadRequest.Builder("v", uri).setMimeType(MimeTypes.APPLICATION_M3U8)
+                    .setStreamKeys(listOf(StreamKey(0, HlsMultivariantPlaylist.GROUP_INDEX_VARIANT, index))).build()
+                assertThrows(AudioOnlyUnsupportedException::class.java) { request.requireAudioOnly(first) }
+                val writer = CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(http)
+                DefaultDownloaderFactory(writer, java.util.concurrent.Executor { it.run() }).createDownloader(request).download(null)
+                val reader = cacheOnly(cache)
+                val source = playbackSource("v", row.copy(status = COMPLETED), { request to reader }) {
+                    error("unexpected online session")
+                }.invoke()
+                val item = requireNotNull(source.mediaItem.localConfiguration)
+                fun read(url: Uri) = DataSourceInputStream(reader.createDataSource(), DataSpec(url)).use { it.readBytes() }
+                val cached = HlsPlaylistParser().parse(item.uri, read(item.uri).inputStream()) as HlsMultivariantPlaylist
+                val variant = cached.copy(item.streamKeys).variants.single().url
+                assertTrue(variant.toString().endsWith("=B"))
+                val media = HlsPlaylistParser().parse(variant, read(variant).inputStream()) as HlsMediaPlaylist
+                val clip = media.segments.single()
+                fun resource(path: String) = read(androidx.media3.common.util.UriUtil.resolveToUri(media.baseUri, path))
+                val decoder = cipher(javax.crypto.Cipher.DECRYPT_MODE, resource(requireNotNull(clip.fullSegmentEncryptionKeyUri)))
+                assertArrayEquals(segment, decoder.doFinal(resource(clip.url)))
+                assertEquals(5, server.requestCount)
+            }
+        } finally {
+            cache.release()
         }
     }
 

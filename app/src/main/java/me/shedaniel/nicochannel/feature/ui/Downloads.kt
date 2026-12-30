@@ -71,9 +71,15 @@ internal fun PlayerDownload(video: VideoSummary) {
 }
 
 @Composable
+internal fun DownloadErrorText(message: String) {
+    Text(message, Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.error,
+        style = MaterialTheme.typography.bodyMedium, softWrap = true)
+}
+
+@Composable
 private fun DownloadActions(row: OfflineDownload, store: OfflineDownloadRepository, player: Boolean) {
     val code = row.contentCode
-    row.errorMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    if (row.status == FAILED) row.errorMessage?.let { DownloadErrorText(it) }
     if (row.status == PAUSED && !row.manualPause) Text(stringResource(R.string.download_wait))
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         when (row.status) {
@@ -144,7 +150,7 @@ internal fun DownloadsScreen(play: (OfflineDownload) -> Unit) {
                             if (row.status == QUEUED) Pill(stringResource(R.string.download_queued))
                             if (row.manualPause) Pill(stringResource(R.string.download_paused))
                         }
-                        if (!saved) LinearProgressIndicator({ row.progressPercent / 100f }, Modifier.fillMaxWidth())
+                        if (!saved && row.status != FAILED) LinearProgressIndicator({ row.progressPercent / 100f }, Modifier.fillMaxWidth())
                         Text(stringResource(R.string.download_progress, row.progressPercent.toInt(),
                             row.bytesDownloaded / 1_000_000.0), style = MaterialTheme.typography.bodySmall)
                         DownloadActions(row, store, player = false)

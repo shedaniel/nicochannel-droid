@@ -16,7 +16,7 @@ interface NicoChannelApiClient {
     suspend fun channel(siteId: Long): ChannelDetail
     suspend fun videos(siteId: Long?, page: Int): List<VideoSummary>
     suspend fun video(contentCode: String): VideoDetail
-    suspend fun playbackStream(contentCode: String): PlaybackStream
+    suspend fun playbackStream(contentCode: String, beforeSession: suspend () -> Unit = {}): PlaybackStream
     suspend fun videoComments(contentCode: String, fromMs: Long, toMs: Long): List<DanmakuComment>
     suspend fun articles(siteId: Long?, page: Int): List<ArticleSummary>
     suspend fun article(articleCode: String): ArticleDetail

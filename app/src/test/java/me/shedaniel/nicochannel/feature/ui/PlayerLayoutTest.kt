@@ -40,6 +40,22 @@ import org.robolectric.annotation.Config
 class PlayerLayoutTest {
     @get:Rule val compose = createComposeRule()
 
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test fun downloadErrorWrapsAtDoubleFontScale() {
+        val message = "この動画は音声のみのダウンロードに対応していません"
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                Box(Modifier.width(240.dp)) { DownloadErrorText(message) }
+            }
+        }
+        val results = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        compose.onNodeWithText(message).assertIsDisplayed().performSemanticsAction(
+            androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(results) }
+        val layout = results.single()
+        org.junit.Assert.assertTrue(layout.lineCount > 1)
+        org.junit.Assert.assertFalse(layout.hasVisualOverflow)
+    }
+
     @Test fun swipesCancelSurfaceTaps() {
         var taps = 0
         val swipes = mutableListOf<PlayerSwipe>()

@@ -160,7 +160,7 @@ class DefaultNicoChannelApiClient(
         return detail
     }
 
-    override suspend fun playbackStream(contentCode: String): PlaybackStream {
+    override suspend fun playbackStream(contentCode: String, beforeSession: suspend () -> Unit): PlaybackStream {
         // Detail loading in the UI races playback, and Room may already have a fresh copy.
         val detail = videos[contentCode] ?: video(contentCode)
         if (detail.requiresMembership) {
@@ -174,6 +174,8 @@ class DefaultNicoChannelApiClient(
             if (entry != null && "fanclub_membership" in entry && !entry.channelSummary().isMember)
                 throw MemberLockedException(detail.summary)
         }
+        // Finish optional offline work after access checks, before issuing a short-lived URL.
+        beforeSession()
         return try {
             requestStream(contentCode, detail.videoVendorId)
         } catch (e: ApiException) {

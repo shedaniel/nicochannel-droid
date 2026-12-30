@@ -10,7 +10,11 @@ import androidx.media3.datasource.*
 import androidx.media3.datasource.cache.*
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.offline.*
+import androidx.media3.exoplayer.hls.HlsManifest
+import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import me.shedaniel.nicochannel.NicoChannelApplication
 import me.shedaniel.nicochannel.R
 import me.shedaniel.nicochannel.core.data.*
@@ -36,19 +40,21 @@ internal fun cacheOnly(cache: Cache) = CacheDataSource.Factory().setCache(cache)
     .setCacheWriteDataSinkFactory(null).setUpstreamDataSourceFactory(null)
 
 internal fun downloadHttp(headers: Map<String, String>, telemetry: NetworkTelemetry) = DataSource.Factory {
-    DefaultHttpDataSource.Factory().setDefaultRequestProperties(headers).createDataSource().apply {
-        addTransferListener(object : TransferListener {
-            private var bytes = 0L
-            override fun onTransferInitializing(source: DataSource, spec: DataSpec, network: Boolean) = Unit
-            override fun onTransferStart(source: DataSource, spec: DataSpec, network: Boolean) { bytes = 0 }
-            override fun onBytesTransferred(source: DataSource, spec: DataSpec, network: Boolean, count: Int) {
-                bytes += count
-            }
-            override fun onTransferEnd(source: DataSource, spec: DataSpec, network: Boolean) {
-                telemetry.record(TelemetryCategory.DOWNLOADS, bytes)
-            }
-        })
-    }
+    DefaultHttpDataSource.Factory().setDefaultRequestProperties(headers)
+        .setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(30_000).setReadTimeoutMs(30_000)
+        .createDataSource().apply {
+            addTransferListener(object : TransferListener {
+                private var bytes = 0L
+                override fun onTransferInitializing(source: DataSource, spec: DataSpec, network: Boolean) = Unit
+                override fun onTransferStart(source: DataSource, spec: DataSpec, network: Boolean) { bytes = 0 }
+                override fun onBytesTransferred(source: DataSource, spec: DataSpec, network: Boolean, count: Int) {
+                    bytes += count
+                }
+                override fun onTransferEnd(source: DataSource, spec: DataSpec, network: Boolean) {
+                    telemetry.record(TelemetryCategory.DOWNLOADS, bytes)
+                }
+            })
+        }
 }
 
 internal class MediaDownloads(private val context: Context, private val telemetry: NetworkTelemetry) {
@@ -68,7 +74,7 @@ internal class MediaDownloads(private val context: Context, private val telemetr
 
     fun indexed(code: String): Download? = index.getDownload(code)
 
-    suspend fun request(stream: PlaybackStream, quality: VideoQuality): DownloadRequest {
+    suspend fun request(stream: PlaybackStream, quality: VideoQuality): DownloadRequest = withContext(Dispatchers.Main.immediate) {
         val item = MediaItem.Builder().setMediaId(stream.contentCode).setUri(stream.hlsUrl)
             .setMimeType(MimeTypes.APPLICATION_M3U8).build()
         val helper = DownloadHelper.forMediaItem(item, quality.downloadTracks(),
@@ -83,12 +89,23 @@ internal class MediaDownloads(private val context: Context, private val telemetr
             }
             val request = helper.getDownloadRequest(stream.contentCode, stream.headers.json().encodeToByteArray())
             // Empty keys mean every rendition. Never silently download the entire master for audio-only.
-            if (quality == VideoQuality.AUDIO_ONLY && request.streamKeys.isEmpty()) throw IOException()
-            return request
+            if (quality == VideoQuality.AUDIO_ONLY) {
+                val master = (helper.manifest as HlsManifest).multivariantPlaylist
+                request.requireAudioOnly(master)
+            }
+            request
         } finally {
             helper.release()
         }
     }
+}
+
+// Media3 may select the lowest muxed video variant to carry embedded audio.
+internal fun DownloadRequest.requireAudioOnly(master: HlsMultivariantPlaylist) {
+    if (streamKeys.isEmpty() || streamKeys.any { key ->
+        key.groupIndex == HlsMultivariantPlaylist.GROUP_INDEX_VARIANT &&
+            master.variants[key.streamIndex].format.let { it.height > 0 || MimeTypes.getVideoMediaMimeType(it.codecs) != null }
+    }) throw AudioOnlyUnsupportedException()
 }
 
 private const val CHANNEL = "offline_media"

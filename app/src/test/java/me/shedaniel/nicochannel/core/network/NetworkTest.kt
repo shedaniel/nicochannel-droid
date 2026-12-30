@@ -98,6 +98,24 @@ class NetworkTest {
         assertEquals("https://nicochannel.jp/ccstation/video/video", playback.videoPageUrl(748, "video"))
     }
 
+    @Test fun missingDirectoryMatchStillResolvesJcloudSessionForBothArchives() = runBlocking {
+        val session = DefaultAuthSessionManager(InMemoryAuthTokenStore(), oauth)
+        session.signIn(AuthTokens("user", null, null))
+        val playback = DefaultNicoChannelApiClient(client, session, root + "fc")
+        for (code in listOf("smC7zMAmJMGD3htAuvqrnLja", "smJQYPM54Xbq57SchF2XvXYD")) {
+            reply(""""video_page":{"fanclub_site":{"id":763,"fanclub_site_name":"長月あおい"},
+                "video_vendor_id":1,"video_delivery_target":{"id":1}}""")
+            reply(""""nfc_fanclub_sites":{"list":[]}""")
+            reply(""""session_id":"fresh" """)
+            val start = server.requestCount
+            val stream = playback.playbackStream(code) { assertEquals(start + 2, server.requestCount) }
+            assertEquals("https://hls-auth.cloud.stream.co.jp/auth/index.m3u8?session_id=fresh", stream.hlsUrl)
+            assertEquals("/fc/video_pages/$code", next().path)
+            assertEquals("Bearer user", next().getHeader("Authorization"))
+            assertEquals("/fc/video_pages/$code/session_ids", next().path)
+        }
+    }
+
     @Test fun customTargetCanAllowViewersWithoutAPlan() = runBlocking {
         reply(""""video_page":{"video_delivery_target":{"id":3},"video_custom_targets":[
             {"fanclub_billing_plan":null,"video_custom_delivery_target":{"id":1}}]}""")

@@ -10,7 +10,6 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import me.shedaniel.nicochannel.R
 import me.shedaniel.nicochannel.core.data.*
 import me.shedaniel.nicochannel.core.data.DownloadStatus.*
 import me.shedaniel.nicochannel.core.model.*
@@ -55,14 +54,24 @@ internal suspend fun captureSnapshot(
     val code = row.contentCode
     repository.refreshVideo(code, force = true)
     val detail = requireNotNull(repository.video(code).first())
-    // playbackStream checks actual membership, including paid members with no free preview.
-    val stream = api.playbackStream(code)
-    if (row.saveComments) {
-        snapshotPages(maxOf(detail.summary.durationSeconds, row.durationSeconds)) { from, to ->
-            repository.refreshVideoComments(code, from, to, force = true)
-            onPage()
+    val account = repository.accountGeneration
+    val stream = api.playbackStream(code) {
+        if (row.saveComments) {
+            snapshotPages(maxOf(detail.summary.durationSeconds, row.durationSeconds)) { from, to ->
+                try {
+                    repository.refreshVideoComments(code, from, to, force = true)
+                    onPage()
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    // Keep successful pages even if another page is unavailable or rate-limited.
+                    currentCoroutineContext().ensureActive()
+                }
+            }
         }
+        check(account == repository.accountGeneration)
     }
+    check(account == repository.accountGeneration)
     return stream
 }
 
@@ -112,7 +121,7 @@ class OfflineDownloadRepository(
                 }
 
                 override fun onDownloadChanged(manager: DownloadManager, download: Download, finalException: Exception?) {
-                    scope.launch { record(download) }
+                    scope.launch { record(download, finalException) }
                 }
             })
             combine(settings.settings, network.connectionState, network.isDataSaverActive) { s, n, saver ->
@@ -254,24 +263,26 @@ class OfflineDownloadRepository(
             throw cancel
         } catch (error: Exception) {
             lock.withLock {
-                val message = if (error is MemberLockedException) R.string.player_membership_required else R.string.download_failed
-                dao.get(code)?.let { dao.update(it.copy(status = FAILED, errorMessage = context.getString(message))) }
+                val message = describeDownloadError(context, error)
+                dao.get(code)?.let { dao.update(it.copy(status = FAILED, errorMessage = message)) }
             }
         } finally {
             preparing.remove(code, currentCoroutineContext().job)
         }
     }
 
-    private suspend fun record(download: Download) = lock.withLock {
+    private suspend fun record(download: Download, finalException: Exception? = null) = lock.withLock {
         val row = dao.get(download.request.id) ?: return@withLock
-        if (row.mediaUri != download.request.uri.toString() || row.status == COMPLETED || row.status == FAILED) return@withLock
+        if (row.mediaUri != download.request.uri.toString() || row.status == COMPLETED) return@withLock
+        // Index reconciliation can observe failure before the listener supplies its cause.
+        if (row.status == FAILED && (download.state != Download.STATE_FAILED || finalException == null)) return@withLock
         if ((!allowed || row.manualPause) && download.state in listOf(Download.STATE_QUEUED, Download.STATE_DOWNLOADING)) {
             manager.setStopReason(row.contentCode, 1)
         }
-        persist(row, download)
+        persist(row, download, finalException)
     }
 
-    private suspend fun persist(row: OfflineDownload, download: Download) {
+    private suspend fun persist(row: OfflineDownload, download: Download, finalException: Exception? = null) {
         val status = when (download.state) {
             Download.STATE_COMPLETED -> COMPLETED
             Download.STATE_FAILED -> FAILED
@@ -284,6 +295,6 @@ class OfflineDownloadRepository(
             totalBytes = if (status == COMPLETED) bytes else download.contentLength,
             progressPercent = if (status == COMPLETED) 100f else download.percentDownloaded.coerceIn(0f, 100f),
             downloadedAtEpochMs = if (status == COMPLETED) System.currentTimeMillis() else null,
-            errorMessage = if (status == FAILED) context.getString(R.string.download_failed) else null))
+            errorMessage = if (status == FAILED) describeDownloadError(context, finalException, download.failureReason) else null))
     }
 }
