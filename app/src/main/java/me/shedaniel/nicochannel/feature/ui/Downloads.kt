@@ -126,7 +126,11 @@ internal fun DownloadsScreen(play: (OfflineDownload) -> Unit) {
                 Card(Modifier.fillMaxWidth().then(action), colors = cardColors(), border = cardBorder()) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Artwork(row.thumbnailUrl, Modifier.fillMaxWidth(.32f).aspectRatio(16f / 9))
+                            val thumbnails = LocalDownloads.current?.thumbnails
+                            val image by produceState<Any?>(null, row.contentCode, row.thumbnailUrl, row.status, row.mediaUri) {
+                                value = thumbnails?.localModel(row.contentCode, row.thumbnailUrl)
+                            }
+                            Artwork(image, Modifier.fillMaxWidth(.32f).aspectRatio(16f / 9))
                             Column(Modifier.weight(1f)) {
                                 Text(row.title, style = MaterialTheme.typography.titleMedium)
                                 Text(listOfNotNull(row.siteName, row.displayDate?.take(10)).joinToString("  "),

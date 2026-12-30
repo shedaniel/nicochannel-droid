@@ -70,9 +70,10 @@ class OfflineDownloadRepository(
     private val context: Context, private val db: NicoChannelDatabase,
     private val repository: LocalFirstNicoChannelRepository, private val api: NicoChannelApiClient,
     private val settings: SettingsRepository, network: NetworkMonitor, telemetry: NetworkTelemetry,
-    appScope: CoroutineScope,
+    appScope: CoroutineScope, private val httpClient: okhttp3.OkHttpClient,
 ) {
     private val scope = CoroutineScope(appScope.coroutineContext + Dispatchers.Main.immediate)
+    internal val thumbnails = OfflineThumbnails(context)
     private val dao = db.downloads()
     val downloads = dao.observe()
     internal val media = MediaDownloads(context, telemetry)
@@ -184,12 +185,17 @@ class OfflineDownloadRepository(
     fun delete(code: String) = scope.launch { lock.withLock { remove(code) } }
 
     suspend fun deleteAll() = withContext(Dispatchers.Main.immediate) {
-        lock.withLock { downloads.first().forEach { remove(it.contentCode) } }
+        lock.withLock {
+            downloads.first().forEach { remove(it.contentCode) }
+            thumbnails.clear()
+        }
+        Unit
     }
 
     private suspend fun remove(code: String) {
         preparing.remove(code)?.cancelAndJoin()
         dao.delete(code)
+        thumbnails.remove(code)
         removeMedia(code)
     }
 
@@ -227,6 +233,7 @@ class OfflineDownloadRepository(
     private suspend fun prepare(row: OfflineDownload) {
         val code = row.contentCode
         try {
+            thumbnails.save(code, row.thumbnailUrl, httpClient)
             val stream = withContext(DownloadTraffic) {
                 captureSnapshot(row, repository, api) {
                     db.withTransaction {

@@ -19,11 +19,12 @@ import me.shedaniel.nicochannel.core.model.*
 import me.shedaniel.nicochannel.core.network.MemberLockedException
 
 internal fun playbackMetadata(title: String, siteName: String?, thumbnailUrl: String?,
-    audioOnly: Boolean, cacheOnly: Boolean = false) =
+    audioOnly: Boolean, cacheOnly: Boolean = false, artwork: ByteArray? = null) =
     MediaMetadata.Builder()
         .setTitle(title).setDisplayTitle(title)
         .setArtist(siteName).setSubtitle(siteName)
         .setArtworkUri(thumbnailUrl?.takeIf { !cacheOnly && it.isNotBlank() }?.let(android.net.Uri::parse))
+        .apply { if (cacheOnly && artwork != null) setArtworkData(artwork, MediaMetadata.PICTURE_TYPE_FRONT_COVER) }
         .setMediaType(if (audioOnly) MediaMetadata.MEDIA_TYPE_MUSIC else MediaMetadata.MEDIA_TYPE_VIDEO)
         .build()
 
@@ -68,6 +69,7 @@ class PlayerController(private val context: Context, private val container: AppC
     private var visible = true
     private var summary: VideoSummary? = null
     private var offline: OfflineDownload? = null
+    private var offlineArtwork: ByteArray? = null
     private var allowedOnce = false
     private var resumeAfterGuard = true
     private var guardedPosition: Long? = null
@@ -102,13 +104,16 @@ class PlayerController(private val context: Context, private val container: AppC
         previewSource = null
         if (request?.contentCode != next.contentCode) summary = null
         offline = null
+        offlineArtwork = null
         request = next
         allowedOnce = false
         guardedPosition = continueAt
         resumeAfterGuard = true
         ui.value = PlaybackUi(player = PlayerState(contentCode = next.contentCode, isBuffering = true))
         sessionJob = scope.launch {
-            offline = container.downloads?.completed(next.contentCode)
+            val store = container.downloads
+            offline = store?.completed(next.contentCode)
+            offlineArtwork = offline?.let { store?.thumbnails?.artwork(it.contentCode, it.thumbnailUrl) }
             var first = true
             combine(container.settings?.settings ?: flowOf(AppSettings()),
                 container.networkMonitor?.connectionState ?: flowOf(ConnectionState.CELLULAR)) { s, n -> s to n }
@@ -206,6 +211,7 @@ class PlayerController(private val context: Context, private val container: AppC
             summary?.thumbnailUrl,
             ui.value.audioOnly,
             cacheOnly = offline != null,
+            artwork = offlineArtwork,
         )
         if (item.mediaMetadata != metadata) {
             // Keep the same HLS URI, stream keys and data source when details arrive late.

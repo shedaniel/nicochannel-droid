@@ -53,7 +53,7 @@ private class ProductionAppContainer(context: Context) : AppContainer {
     private val data = NicoChannelData(appContext, api, networkMonitor, applicationScope)
 
     override val downloads = OfflineDownloadRepository(appContext, data.database, data.repository,
-        api, data.settings, networkMonitor, telemetry, applicationScope)
+        api, data.settings, networkMonitor, telemetry, applicationScope, httpClient)
     override val session: AuthSessionManager = data.accountSession(auth) { downloads.deleteAll() }
     override val repository: NicoChannelRepository = data.repository
     override val settings: SettingsRepository = data.settings

@@ -129,7 +129,7 @@ internal fun BadgePill(live: Boolean, preview: Boolean = false) {
 }
 
 @Composable
-internal fun Artwork(url: String?, modifier: Modifier) {
+internal fun Artwork(url: Any?, modifier: Modifier) {
     AsyncImage(url, null, modifier.clip(MaterialTheme.shapes.medium)
         .background(MaterialTheme.colorScheme.surfaceVariant), contentScale = ContentScale.Crop)
 }

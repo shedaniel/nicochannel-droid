@@ -3,6 +3,9 @@
 package me.shedaniel.nicochannel.feature.downloads
 
 import android.net.Uri
+import androidx.media3.common.MediaMetadata
+import coil3.SingletonImageLoader
+import java.io.File
 import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
 import androidx.media3.database.StandaloneDatabaseProvider
@@ -42,6 +45,68 @@ class DownloadsTest {
     private val video = VideoSummary("v", 7, title = "動画", durationSeconds = 601, type = ContentType.VOD,
         isLiveNow = false, isScheduled = false, isMemberOnly = false, hasFreePreview = true,
         viewCount = null, commentCount = 3, resumePositionMs = 0, isLiked = false, tags = emptyList())
+
+    @Test fun downloadedArtworkIsLocalUntilRemovedOrCleared() = runBlocking {
+        val thumbnails = OfflineThumbnails(app)
+        val telemetry = DefaultNetworkTelemetry()
+        val client = networkHttpClient(telemetry = telemetry)
+        MockWebServer().use { server ->
+            val url = server.url("/cover").toString()
+            val bytes = "image".toByteArray()
+            repeat(2) { server.enqueue(MockResponse().setBody("image")) }
+            thumbnails.save("v", url, client)
+            thumbnails.save("../other", url, client)
+            val file = File(app.filesDir, "offline_thumbs/v.img")
+            assertArrayEquals(bytes, file.readBytes())
+            assertEquals(file, thumbnails.localModel("v", url))
+            assertEquals(10L, telemetry.snapshot.value.bytes[TelemetryCategory.DOWNLOADS])
+            telemetry.reset()
+            for (audioOnly in listOf(true, false)) {
+                val metadata = playbackMetadata("Saved", "Channel", url, audioOnly,
+                    cacheOnly = true, artwork = thumbnails.artwork("v", url))
+                assertArrayEquals(bytes, metadata.artworkData)
+                assertEquals(MediaMetadata.PICTURE_TYPE_FRONT_COVER, metadata.artworkDataType)
+                assertNull(metadata.artworkUri)
+            }
+            thumbnails.remove("v")
+            assertFalse(file.exists())
+            val other = thumbnails.localModel("../other", url) as File
+            assertEquals(file.parentFile, other.parentFile)
+            assertTrue(other.isFile)
+            thumbnails.clear()
+            assertFalse(other.exists())
+            assertEquals(2, server.requestCount)
+            assertTrue(telemetry.snapshot.value.bytes.isEmpty())
+        }
+    }
+
+    @Test fun missingArtworkOnlyReadsCoilDiskCache() = runBlocking {
+        val thumbnails = OfflineThumbnails(app)
+        MockWebServer().use { server ->
+            val url = server.url("/legacy").toString()
+            val cache = requireNotNull(SingletonImageLoader.get(app).diskCache)
+            assertNull(thumbnails.artwork("legacy", url))
+            val editor = requireNotNull(cache.openEditor(url))
+            editor.metadata.toFile().writeText("")
+            editor.data.toFile().writeText("cached")
+            editor.commit()
+            try {
+                assertArrayEquals("cached".toByteArray(), thumbnails.artwork("legacy", url))
+                assertArrayEquals("cached".toByteArray(), thumbnails.localModel("legacy", url) as ByteArray)
+                assertEquals(0, server.requestCount)
+            } finally {
+                cache.remove(url)
+            }
+        }
+    }
+
+    @Test fun failedThumbnailIsNonFatalAndLeavesNoFile() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(404))
+            OfflineThumbnails(app).save("missing", server.url("/missing").toString(), networkHttpClient())
+            assertFalse(File(app.filesDir, "offline_thumbs/missing.img").exists())
+        }
+    }
 
     @Test fun onlyOneMediaDownloadRunsAtATime() {
         val media = MediaDownloads(app, DefaultNetworkTelemetry())
