@@ -79,13 +79,20 @@ internal fun DownloadErrorText(message: String) {
 @Composable
 private fun DownloadActions(row: OfflineDownload, store: OfflineDownloadRepository, player: Boolean) {
     val code = row.contentCode
-    if (row.status == FAILED) row.errorMessage?.let { DownloadErrorText(it) }
+    if (row.status == FAILED || row.status == COMPLETED) row.errorMessage?.let { DownloadErrorText(it) }
     if (row.status == PAUSED && !row.manualPause) Text(stringResource(R.string.download_wait))
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         when (row.status) {
             COMPLETED -> {
                 if (player) Icon(ImageVector.vectorResource(R.drawable.ic_check),
                     stringResource(R.string.download_saved), Modifier.align(Alignment.CenterVertically))
+                if (row.saveComments && !player) {
+                    val refreshing by store.refreshingComments.collectAsStateWithLifecycle()
+                    if (code in refreshing) CircularProgressIndicator(Modifier.size(24.dp).align(Alignment.CenterVertically))
+                    else TextButton(haptic { store.refreshComments(code) }) {
+                        Text(stringResource(R.string.download_comments_refresh))
+                    }
+                }
                 DeleteButton(R.string.download_delete) { store.delete(code) }
             }
             FAILED -> TextButton(haptic { store.retry(code) }) { Text(stringResource(R.string.retry)) }

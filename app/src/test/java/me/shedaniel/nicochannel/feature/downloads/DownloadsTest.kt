@@ -243,7 +243,7 @@ class DownloadsTest {
             val repo = repo(db, api)
             val dao = db.downloads()
             dao.insert(row)
-            captureSnapshot(row, repo, api) { dao.update(row.copy(danmakuCount = dao.count("v"))) }
+            captureSnapshot(row, repo, api) { dao.recount("v") }
             assertEquals(listOf(0L..299999L, 300000L..599999L, 600000L..601000L), pages)
             assertEquals(3, dao.get("v")!!.danmakuCount)
             repo.clearCache()
@@ -266,7 +266,7 @@ class DownloadsTest {
         }
     }
 
-    @Test fun rateLimitedPageStillIssuesFreshSessionAfterAllSixteenPages() = runBlocking {
+    @Test fun rateLimitedPageIsRetriedBeforeIssuingFreshSession() = runBlocking {
         val code = "smC7zMAmJMGD3htAuvqrnLja"
         var pages = 0
         var saved = 0
@@ -280,14 +280,14 @@ class DownloadsTest {
             }
             override suspend fun playbackStream(contentCode: String, beforeSession: suspend () -> Unit): PlaybackStream {
                 beforeSession()
-                assertEquals(16, pages)
+                assertEquals(17, pages)
                 return PlaybackStream(code, "fresh", emptyMap(), null)
             }
         }
         withDatabase { db ->
             val stream = captureSnapshot(row.copy(contentCode = code, siteId = 763), repo(db, api), api) { saved++ }
             assertEquals("fresh", stream.hlsUrl)
-            assertEquals(15, saved)
+            assertEquals(16, saved)
         }
     }
 
@@ -434,6 +434,92 @@ class DownloadsTest {
             }
         } finally {
             cache.release()
+        }
+    }
+
+    @Test fun failedSnapshotCanBeRepairedWithoutAnotherMediaSession() = runBlocking {
+        var failHistory = true
+        var sessions = 0
+        val api = object : NicoChannelApiClient by DefaultNicoChannelApiClient() {
+            override suspend fun video(contentCode: String) = VideoDetail(video.copy(durationSeconds = 12),
+                "説明", allowComments = true, videoVendorId = 1, commentServerSendFlag = true, audioOnly = false)
+            override suspend fun videoComments(contentCode: String, fromMs: Long, toMs: Long): List<DanmakuComment> {
+                if (failHistory) throw IOException("offline")
+                return listOf(DanmakuComment("id", 1000, "コメント", 0, position = DanmakuPosition.TOP, colorHex = "#FFFFFF"))
+            }
+            override suspend fun playbackStream(contentCode: String, beforeSession: suspend () -> Unit): PlaybackStream {
+                sessions++
+                beforeSession()
+                return PlaybackStream("v", "local", emptyMap(), null)
+            }
+        }
+        withDatabase { db ->
+            val repository = repo(db, api)
+            val dao = db.downloads()
+            val item = row.copy(durationSeconds = 12)
+            dao.insert(item)
+            var incomplete = false
+            captureSnapshot(item, repository, api, { incomplete = true }) { dao.recount("v") }
+            assertTrue(incomplete)
+            val saved = item.copy(status = COMPLETED, mediaUri = "local")
+            dao.update(saved)
+            assertEquals(0, dao.get("v")!!.danmakuCount)
+            failHistory = false
+            assertTrue(captureComments(saved, repository) { dao.recount("v") })
+            assertEquals(saved.copy(danmakuCount = 1), dao.get("v"))
+            assertEquals(1, sessions)
+        }
+    }
+
+    @Test fun archiveSnapshotKeepsRoomCommentsThroughStaleMediaUpdates() = runBlocking {
+        val code = "smC7zMAmJMGD3htAuvqrnLja"
+        val group = "74bd8f31-cfa4-4a61-8367-f44d74a2c30c"
+        val id = "b372c5bc-46ab-4b93-a063-08e8c74f9d34"
+        val claims = java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString("""{"exp":4102444800}""".toByteArray())
+        MockWebServer().use { server ->
+            val root = server.url("/").toString()
+            val api = DefaultNicoChannelApiClient(baseUrl = root + "fc", messagingBaseUrl = root)
+            fun reply(body: String) = server.enqueue(MockResponse().setBody(body))
+            reply("""{"data":{"video_page":{"video_vendor_id":1,"active_video_filename":{"length":4625},
+                "video_comment_setting":{"comment_group_id":"$group"},"comment_server_destination":{"send_flag":true}}}}""")
+            reply("""{"data":{"access_token":"header.$claims.signature"}}""")
+            reply("""[{"id":"$id","message":"！？","playback_time":299,"created_at":"2026-11-25T10:02:02.214Z"}]""")
+            repeat(15) { reply("[]") }
+            reply("""{"data":{"session_id":"test"}}""")
+            withDatabase { db ->
+                val repository = repo(db, api)
+                val dao = db.downloads()
+                val queued = OfflineDownload.queued(video.copy(contentCode = code, siteId = 763), AppSettings())
+                assertTrue(queued.saveComments)
+                dao.insert(queued)
+                val stream = captureSnapshot(queued, repository, api) { dao.recount(code) }
+                assertEquals("763", server.takeRequest().getHeader("fc_site_id"))
+                assertTrue(server.takeRequest().path!!.endsWith("/comments_user_token"))
+                repeat(16) {
+                    val request = server.takeRequest()
+                    assertTrue(request.path!!.startsWith("/messages.history?"))
+                    assertTrue(request.body.readUtf8().contains(group))
+                }
+                assertTrue(server.takeRequest().path!!.endsWith("/session_ids"))
+                assertEquals(19, server.requestCount)
+                assertTrue(dao.savePrepared(code, stream.hlsUrl, null))
+                val request = DownloadRequest.Builder(code, Uri.parse(stream.hlsUrl)).build()
+                val stale = queued.copy(mediaUri = stream.hlsUrl)
+                dao.update(stale.copy(status = PAUSED))
+                for (state in listOf(Download.STATE_DOWNLOADING, Download.STATE_COMPLETED)) {
+                    dao.persist(app, stale, Download(request, state, 0, 1, 42, 0, 0), allowed = true)
+                    assertEquals(1, dao.observe().first().single().danmakuCount)
+                }
+                assertEquals(COMPLETED, dao.get(code)!!.status)
+                // PlayerViewModel's minute 4 window includes 299s, even after clearing online caches.
+                repository.clearCache()
+                val comment = repository.videoComments(code, 225_000, 330_000).first().single()
+                assertEquals(id, comment.id)
+                assertEquals("！？", comment.message)
+                assertEquals(299_000L, comment.playbackTimeMs)
+                assertEquals(java.time.Instant.parse("2026-11-25T10:02:02.214Z").toEpochMilli(), comment.createdAtEpochMs)
+            }
         }
     }
 }

@@ -300,6 +300,25 @@ class NetworkTest {
         assertEquals(3, server.requestCount)
     }
 
+    @Test fun nearExpiryAndAccountResetRequireFreshCommentAccess() = runBlocking {
+        fun token(exp: Long) {
+            val payload = java.util.Base64.getUrlEncoder().withoutPadding()
+                .encodeToString("""{"exp":$exp,"video_id":"group"}""".toByteArray())
+            reply(""""access_token":"header.$payload.signature" """)
+            reply(""""messages":[]""")
+        }
+        reply(""""video_page":{}""")
+        token(System.currentTimeMillis() / 1000 + 30)
+        api.videoComments("v", 0, 1000)
+        token(4102444800)
+        api.videoComments("v", 1000, 2000)
+        api.resetAccount()
+        reply(""""video_page":{}""")
+        token(4102444800)
+        api.videoComments("v", 2000, 3000)
+        assertEquals(8, server.requestCount)
+    }
+
     @Test fun historyAndSend() = runBlocking {
         reply(""""video_page":{"video_comment_setting":{"comment_group_id":"g","allow_comment_flg":true},"comment_server_destination":{"send_flag":true}}""")
         reply(""""access_token":"comment-token" """)

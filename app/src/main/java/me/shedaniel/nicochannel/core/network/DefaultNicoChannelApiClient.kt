@@ -36,6 +36,7 @@ class DefaultNicoChannelApiClient(
     private val articles = recent<ArticleSummary>()
     private val videos = recent<VideoDetail>()
     private val templates = recent<String>()
+    @Volatile private var commentTokens = recent<CommentAccess>()
     private val messaging = Messaging(client, messagingBaseUrl, webSocketUrl, ::commentAccess)
     val liveDanmaku = LiveDanmakuClient(messaging)
     @Volatile private var member: Pair<String, String>? = null
@@ -46,6 +47,7 @@ class DefaultNicoChannelApiClient(
     private suspend fun knownArticle(code: String) = articles[code] ?: routes?.articleSummary(code)
 
     internal fun resetAccount() {
+        commentTokens = recent()
         member = null
         sites.clear()
         articleLinks.clear()
@@ -215,10 +217,13 @@ class DefaultNicoChannelApiClient(
     }
 
     private suspend fun commentAccess(code: String): CommentAccess {
+        // Keep in-flight requests from populating a new account's cache after reset.
+        val cache = commentTokens
+        cache[code]?.takeIf { it.expiresAtSeconds > System.currentTimeMillis() / 1000 + 60 }?.let { return it }
         val detail = videos[code] ?: video(code)
         val token = api("video_pages/$code/comments_user_token", COMMENTS, site(code))
         return CommentAccess(requireNotNull(token.str("access_token")), detail.commentGroupId,
-            detail.commentServerSendFlag)
+            detail.commentServerSendFlag).also { cache[code] = it }
     }
 
     override suspend fun videoComments(contentCode: String, fromMs: Long, toMs: Long) =

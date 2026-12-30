@@ -50,13 +50,25 @@ interface OfflineDownloadDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insert(row: OfflineDownloadEntity)
 
-    @Update suspend fun update(row: OfflineDownloadEntity)
+    // Lifecycle writes may use an older snapshot of the row. Only recount owns danmakuCount.
+    @Query("""UPDATE OfflineDownloadEntity SET status=:status, progressPercent=:progress,
+        bytesDownloaded=:bytes, totalBytes=:total, downloadedAtEpochMs=:completedAt,
+        errorMessage=:error, mediaUri=:uri, manualPause=:paused WHERE contentCode=:code""")
+    suspend fun updateState(code: String, status: DownloadStatus, progress: Float, bytes: Long,
+        total: Long, completedAt: Long?, error: String?, uri: String?, paused: Boolean)
+
+    suspend fun update(row: OfflineDownloadEntity) = with(row) {
+        updateState(contentCode, status, progressPercent, bytesDownloaded, totalBytes,
+            downloadedAtEpochMs, errorMessage, mediaUri, manualPause)
+    }
+
+    @Query("""UPDATE OfflineDownloadEntity SET danmakuCount=(
+        SELECT COUNT(*) FROM DanmakuCommentEntity WHERE code=:code AND isPending=0
+    ) WHERE contentCode=:code AND saveComments=1""")
+    suspend fun recount(code: String)
 
     @Query("DELETE FROM OfflineDownloadEntity WHERE contentCode=:code")
     suspend fun delete(code: String)
-
-    @Query("SELECT COUNT(*) FROM DanmakuCommentEntity WHERE code=:code AND isPending=0")
-    suspend fun count(code: String): Int
 }
 
 internal val offlineMigration = object : Migration(1, 2) {

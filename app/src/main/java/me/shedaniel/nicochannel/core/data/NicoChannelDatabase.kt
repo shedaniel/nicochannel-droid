@@ -40,7 +40,8 @@ interface CacheDao {
     @Query("SELECT data FROM ChannelEntity WHERE id IN (:ids)") suspend fun channelDataFor(ids: List<Long>): List<String>
     @Query("SELECT data FROM VideoEntity WHERE code IN (:codes)") suspend fun videoDataFor(codes: List<String>): List<String>
     @Query("SELECT data FROM ArticleEntity WHERE code IN (:codes)") suspend fun articleDataFor(codes: List<String>): List<String>
-    @Query("SELECT siteId FROM VideoEntity WHERE code=:code") suspend fun videoSite(code: String): Long?
+    @Query("""SELECT siteId FROM VideoEntity WHERE code=:code
+        UNION ALL SELECT siteId FROM OfflineDownloadEntity WHERE contentCode=:code LIMIT 1""") suspend fun videoSite(code: String): Long?
     @Query("SELECT data FROM ArticleEntity WHERE code=:code") suspend fun articleData(code: String): String?
     @Query("DELETE FROM ArticleCommentEntity WHERE isPending=1") suspend fun clearPendingComments()
     @Query("DELETE FROM DanmakuCommentEntity WHERE isPending=1") suspend fun clearPendingDanmaku()

@@ -334,11 +334,16 @@ class LocalFirstNicoChannelRepository internal constructor(
         cache.addDanmaku(rows.map { DanmakuCommentEntity(code, it.id, it.playbackTimeMs, it.json(), false) })
     }
 
-    suspend fun refreshVideoComments(code: String, fromMs: Long, toMs: Long, force: Boolean = false) =
+    suspend fun refreshVideoComments(code: String, fromMs: Long, toMs: Long, force: Boolean = false): Boolean {
+        // A skipped refresh (offline or changing accounts) is different from an empty history page.
+        var saved = false
         refresh("danmaku/$code/$fromMs/$toMs", policy.detailMs, force,
             { api.videoComments(code, fromMs, toMs) }) { rows, _ ->
             saveComments(code, rows)
+            saved = true
         }
+        return saved
+    }
 
     override suspend fun refreshNotifications(force: Boolean) =
         refresh("notifications", policy.portalMs, force, { api.notifications(1) }) { rows, _ ->

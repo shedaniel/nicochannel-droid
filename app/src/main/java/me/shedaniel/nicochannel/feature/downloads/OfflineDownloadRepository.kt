@@ -5,11 +5,11 @@ package me.shedaniel.nicochannel.feature.downloads
 import android.content.Context
 import androidx.media3.exoplayer.offline.*
 import androidx.media3.exoplayer.scheduler.Requirements
-import androidx.room.withTransaction
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import me.shedaniel.nicochannel.R
 import me.shedaniel.nicochannel.core.data.*
 import me.shedaniel.nicochannel.core.data.DownloadStatus.*
 import me.shedaniel.nicochannel.core.model.*
@@ -37,38 +37,53 @@ internal fun downloadPolicy(settings: AppSettings, connection: ConnectionState, 
             ConnectionState.ROAMING -> !settings.downloadOnWifiOnly && settings.downloadAllowRoaming && !saver
         })
 
-internal suspend fun snapshotPages(durationSeconds: Long, fetch: suspend (Long, Long) -> Unit) {
-    val end = durationSeconds * 1000
-    var start = 0L
-    while (start <= end) {
+internal suspend fun captureComments(
+    row: OfflineDownload, repository: LocalFirstNicoChannelRepository, onPage: suspend () -> Unit,
+): Boolean {
+    if (!row.saveComments) return true
+    val code = row.contentCode
+    val account = repository.accountGeneration
+    val detail = requireNotNull(repository.video(code).first())
+    val end = maxOf(detail.summary.durationSeconds, row.durationSeconds) * 1000
+    var complete = true
+    for (start in 0L..end step 300_000L) {
+        if (start > 0) delay(150)
         val last = minOf(start + 299_999, end)
-        fetch(start, last)
-        start = last + 1
+        var retries = 0
+        while (true) {
+            check(account == repository.accountGeneration)
+            try {
+                if (!repository.refreshVideoComments(code, start, last, force = true)) return false
+                onPage()
+                break
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (error is ApiException && error.status == 429 && retries < 2) {
+                    delay(1000L shl retries++)
+                    continue
+                }
+                android.util.Log.w("OfflineDownload", "Comment page $start..$last failed for $code", error)
+                complete = false
+                // A persistent rate limit applies to subsequent pages too.
+                if (error is ApiException && error.status == 429) return false
+                break
+            }
+        }
     }
+    return complete
 }
 
 internal suspend fun captureSnapshot(
     row: OfflineDownload, repository: LocalFirstNicoChannelRepository, api: NicoChannelApiClient,
-    onPage: suspend () -> Unit,
+    onIncomplete: () -> Unit = {}, onPage: suspend () -> Unit,
 ): PlaybackStream {
     val code = row.contentCode
     repository.refreshVideo(code, force = true)
-    val detail = requireNotNull(repository.video(code).first())
     val account = repository.accountGeneration
     val stream = api.playbackStream(code) {
-        if (row.saveComments) {
-            snapshotPages(maxOf(detail.summary.durationSeconds, row.durationSeconds)) { from, to ->
-                try {
-                    repository.refreshVideoComments(code, from, to, force = true)
-                    onPage()
-                } catch (cancel: CancellationException) {
-                    throw cancel
-                } catch (_: Exception) {
-                    // Keep successful pages even if another page is unavailable or rate-limited.
-                    currentCoroutineContext().ensureActive()
-                }
-            }
-        }
+        if (!captureComments(row, repository, onPage)) onIncomplete()
         check(account == repository.accountGeneration)
     }
     check(account == repository.accountGeneration)
@@ -76,7 +91,7 @@ internal suspend fun captureSnapshot(
 }
 
 class OfflineDownloadRepository(
-    private val context: Context, private val db: NicoChannelDatabase,
+    private val context: Context, db: NicoChannelDatabase,
     private val repository: LocalFirstNicoChannelRepository, private val api: NicoChannelApiClient,
     private val settings: SettingsRepository, network: NetworkMonitor, telemetry: NetworkTelemetry,
     appScope: CoroutineScope, private val httpClient: okhttp3.OkHttpClient,
@@ -91,6 +106,8 @@ class OfflineDownloadRepository(
         .distinctUntilChanged().flowOn(Dispatchers.IO)
     private val manager get() = media.manager
     private val service = NicoDownloadService::class.java
+    private val refreshing = MutableStateFlow<Set<String>>(emptySet())
+    val refreshingComments = refreshing.asStateFlow()
     private val preparing = mutableMapOf<String, Job>()
     // Keep FIFO snapshot work separate so pause/delete can still cancel a waiting or active job.
     private val preparationLock = Mutex()
@@ -137,7 +154,10 @@ class OfflineDownloadRepository(
             }.distinctUntilChanged().collect { canRun ->
                 lock.withLock {
                     allowed = canRun
-                    if (!allowed) manager.pauseDownloads()
+                    if (!allowed) {
+                        manager.pauseDownloads()
+                        refreshing.value.forEach { preparing[it]?.cancel() }
+                    }
                     downloads.first().asReversed().filter { it.status != COMPLETED && it.status != FAILED }.forEach { row ->
                         reconcile(row)
                     }
@@ -191,6 +211,37 @@ class OfflineDownloadRepository(
         }
     }
 
+    fun refreshComments(code: String) = scope.launch {
+        lock.withLock {
+            val row = dao.get(code)?.takeIf { it.status == COMPLETED && it.saveComments } ?: return@withLock
+            if (preparing[code]?.isActive == true) return@withLock
+            if (!allowed || timedOut.value) {
+                dao.update(row.copy(errorMessage = context.getString(R.string.download_comments_unavailable)))
+                return@withLock
+            }
+            refreshing.value += code
+            preparing[code] = scope.launch {
+                try {
+                    val complete = preparationLock.withLock {
+                        withContext(DownloadTraffic) {
+                            repository.refreshVideo(code, force = true)
+                            captureComments(row, repository) { dao.recount(code) }
+                        }
+                    }
+                    dao.update(row.copy(errorMessage = if (complete) null else
+                        context.getString(R.string.download_comments_failed)))
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: Exception) {
+                    dao.update(row.copy(errorMessage = describeDownloadError(context, error)))
+                } finally {
+                    refreshing.value -= code
+                    preparing.remove(code, currentCoroutineContext().job)
+                }
+            }
+        }
+    }
+
     fun delete(code: String) = scope.launch { lock.withLock { remove(code) } }
 
     suspend fun deleteAll() = withContext(Dispatchers.Main.immediate) {
@@ -217,7 +268,7 @@ class OfflineDownloadRepository(
         val code = row.contentCode
         val indexed = if (row.mediaUri == null) null else withContext(Dispatchers.IO) { media.indexed(code) }
         if (indexed?.state == Download.STATE_COMPLETED || indexed?.state == Download.STATE_FAILED) {
-            persist(row, indexed)
+            dao.persist(context, row, indexed, allowed)
             return
         }
         if (!allowed || row.manualPause) {
@@ -243,17 +294,15 @@ class OfflineDownloadRepository(
         val code = row.contentCode
         try {
             thumbnails.save(code, row.thumbnailUrl, httpClient)
+            var warning: String? = null
             val stream = withContext(DownloadTraffic) {
-                captureSnapshot(row, repository, api) {
-                    db.withTransaction {
-                        dao.get(code)?.let { dao.update(it.copy(danmakuCount = dao.count(code))) }
-                    }
-                }
+                captureSnapshot(row, repository, api, onIncomplete = {
+                    warning = context.getString(R.string.download_comments_failed)
+                }) { dao.recount(code) }
             }
             val request = media.request(stream, row.quality)
             lock.withLock {
-                val current = dao.get(code) ?: return
-                dao.update(current.copy(mediaUri = stream.hlsUrl))
+                if (!dao.savePrepared(code, stream.hlsUrl, warning)) return
                 dispatchDownload(
                     { DownloadService.sendAddDownload(context, service, request, true) },
                     { manager.addDownload(request) },
@@ -279,22 +328,30 @@ class OfflineDownloadRepository(
         if ((!allowed || row.manualPause) && download.state in listOf(Download.STATE_QUEUED, Download.STATE_DOWNLOADING)) {
             manager.setStopReason(row.contentCode, 1)
         }
-        persist(row, download, finalException)
+        dao.persist(context, row, download, allowed, finalException)
     }
+}
 
-    private suspend fun persist(row: OfflineDownload, download: Download, finalException: Exception? = null) {
-        val status = when (download.state) {
-            Download.STATE_COMPLETED -> COMPLETED
-            Download.STATE_FAILED -> FAILED
-            Download.STATE_DOWNLOADING -> if (allowed && !row.manualPause) DOWNLOADING else PAUSED
-            Download.STATE_QUEUED, Download.STATE_STOPPED -> if (allowed && !row.manualPause) QUEUED else PAUSED
-            else -> return
-        }
-        val bytes = download.bytesDownloaded
-        dao.update(row.copy(status = status, bytesDownloaded = bytes,
-            totalBytes = if (status == COMPLETED) bytes else download.contentLength,
-            progressPercent = if (status == COMPLETED) 100f else download.percentDownloaded.coerceIn(0f, 100f),
-            downloadedAtEpochMs = if (status == COMPLETED) System.currentTimeMillis() else null,
-            errorMessage = if (status == FAILED) describeDownloadError(context, finalException, download.failureReason) else null))
+internal suspend fun OfflineDownloadDao.savePrepared(code: String, uri: String, warning: String?): Boolean {
+    val current = get(code) ?: return false
+    update(current.copy(mediaUri = uri, errorMessage = warning))
+    return true
+}
+
+internal suspend fun OfflineDownloadDao.persist(
+    context: Context, row: OfflineDownload, download: Download, allowed: Boolean, finalException: Exception? = null,
+) {
+    val status = when (download.state) {
+        Download.STATE_COMPLETED -> COMPLETED
+        Download.STATE_FAILED -> FAILED
+        Download.STATE_DOWNLOADING -> if (allowed && !row.manualPause) DOWNLOADING else PAUSED
+        Download.STATE_QUEUED, Download.STATE_STOPPED -> if (allowed && !row.manualPause) QUEUED else PAUSED
+        else -> return
     }
+    val bytes = download.bytesDownloaded
+    update(row.copy(status = status, bytesDownloaded = bytes,
+        totalBytes = if (status == COMPLETED) bytes else download.contentLength,
+        progressPercent = if (status == COMPLETED) 100f else download.percentDownloaded.coerceIn(0f, 100f),
+        downloadedAtEpochMs = if (status == COMPLETED) System.currentTimeMillis() else null,
+        errorMessage = if (status == FAILED) describeDownloadError(context, finalException, download.failureReason) else row.errorMessage))
 }

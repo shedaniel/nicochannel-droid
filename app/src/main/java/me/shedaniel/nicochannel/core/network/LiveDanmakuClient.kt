@@ -13,10 +13,12 @@ import java.util.Base64
 
 internal class CommentAccess(val token: String, group: String?, val modern: Boolean) {
     // The group is routing metadata only. Sheeta validates the token on every request.
-    val groupId = group ?: run {
+    private val claims = runCatching {
         val payload = Base64.getUrlDecoder().decode(token.split('.')[1]).decodeToString()
-        requireNotNull(Json.parseToJsonElement(payload).jsonObject.str("video_id"))
-    }
+        Json.parseToJsonElement(payload).jsonObject
+    }.getOrNull()
+    val groupId = group ?: requireNotNull(claims?.str("video_id"))
+    val expiresAtSeconds = claims?.num("exp") ?: 0L
 }
 
 internal class Messaging(
